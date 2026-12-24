@@ -1,0 +1,112 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises'
+import { symlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { localAddress, remoteAddress } from '../src/host/local.ts'
+test('local preview rejects remote hosts and embedded credentials', () => {
+  for (const target of [
+    'http://example.org:8080/',
+    'file:///a',
+    'http://localhost:8080@evil.com',
+    'http://127.0.0.1:22',
+    'http://localhost:8080.evil.example',
+  ])
+    assert.throws(() => localAddress(target))
+  assert.equal(localAddress('http://127.0.0.1:8080/').port, '8080')
+})
+test('remote preview accepts only credential-free http(s) links', () => {
+  assert.equal(remoteAddress('https://waylee.net/tlbb/fanqie/index.html').hostname, 'waylee.net')
+  assert.equal(remoteAddress(' http://example.com/a?b=1 ').href, 'http://example.com/a?b=1')
+  for (const target of [
+    'file:///a',
+    'javascript:alert(1)',
+    'ftp://example.com/',
+    'https://user:pass@example.com/',
+    'data:text/html,x',
+  ])
+    assert.throws(() => remoteAddress(target))
+})
+test('single HTML, web subfolder, source and local URL boundaries', async (t) => {
+  const base = await mkdtemp(join(tmpdir(), 'sites-open-'))
+  process.env.USERPROFILE = base
+  process.env.HOME = base
+  const { handle, shutdown } = await import('../src/host/service.ts')
+  t.after(async () => {
+    await shutdown()
+    await rm(base, { recursive: true, force: true })
+  })
+  const call = (action: string, payload?: any) => handle(base, 'demo', action, payload)
+  const file = join(base, '作品 展示.html'),
+    page = '<!doctype html><head><script>console.log(42)</script></head><h1>OK</h1>'
+  await writeFile(file, page)
+  await writeFile(join(base, 'vite.config.ts'), 'throw Error("not trusted")')
+  const s = await call('open', { path: file })
+  const html = await (await fetch(s.url)).text()
+  assert.ok(html.includes('sites-mode'))
+  assert.ok(html.indexOf('sites-mode') < html.indexOf('console.log(42)'))
+  for (const removed of ['edit', 'undo', 'redo', 'source', 'publish'])
+    await assert.rejects(call(removed, { revision: s.revision, id: 'x', text: 'y' }), /当前操作不可用/)
+  await mkdir(join(base, 'web'))
+  await writeFile(join(base, 'web/index.html'), page)
+  await mkdir(join(base, 'node_modules'))
+  await writeFile(join(base, 'node_modules/skip.html'), '<h1>skip</h1>')
+  await mkdir(join(base, '.hidden'))
+  await writeFile(join(base, '.hidden/skip.html'), '<h1>skip</h1>')
+  assert.equal((await call('open', { path: '.' })).path, 'web')
+  const listed = await call('list', {})
+  assert.deepEqual(listed.pages, ['作品 展示.html', 'web/index.html'])
+  const local = await call('open', { path: 'http://localhost:8080/' })
+  assert.equal(local.kind, 'local')
+  await assert.rejects(call('open', { path: '../demo.html' }))
+  const remoteUrl = 'https://waylee.net/tlbb/fanqie/index.html?from=test#top'
+  const remote = await call('open', { path: remoteUrl })
+  assert.equal(remote.kind, 'remote')
+  assert.equal(remote.url, remoteUrl)
+  assert.equal(remote.path, remoteUrl)
+  assert.equal(remote.linked, undefined)
+  for (const bad of [
+    'file:///C:/secret.html',
+    'javascript:alert(1)',
+    'data:text/html,hi',
+    'ftp://example.com/',
+    'https://user:pass@example.com/',
+  ])
+    await assert.rejects(call('open', { path: bad }))
+  await assert.rejects(call('removeFile', { path: 'vite.config.ts' }), /HTML/)
+  await assert.rejects(call('removeFile', { path: '../outside.html' }), /工作区内/)
+  await assert.rejects(call('removeFile', { path: 'missing.html' }), /找不到/)
+  await call('removeFile', { path: 'web/index.html' })
+  assert.deepEqual((await call('list', {})).pages, ['作品 展示.html'])
+})
+test('Vite preview requires explicit consent before running project config', async (t) => {
+  const base = await mkdtemp(join(tmpdir(), 'sites-vite-'))
+  process.env.USERPROFILE = base
+  process.env.HOME = base
+  const { handle, shutdown } = await import('../src/host/service.ts')
+  t.after(async () => {
+    await shutdown()
+    await rm(base, { recursive: true, force: true })
+  })
+  const call = (action: string, payload?: any) => handle(base, 'vite', action, payload)
+  const project = join(base, 'app')
+  await mkdir(project)
+  await writeFile(join(project, 'index.html'), '<h1>Vite App</h1>')
+  await writeFile(join(project, 'package.json'), '{"devDependencies":{"vite":"*"}}')
+  await writeFile(join(project, 'vite.config.js'), 'throw Error("config executed")')
+  symlinkSync(join(import.meta.dirname, '../node_modules'), join(project, 'node_modules'), 'junction')
+  const gated = await call('open', { path: 'app' })
+  assert.equal(gated.consent, 'app')
+  assert.equal(gated.url, undefined)
+  assert.equal((await call('status', {})).consent, 'app')
+  const trusted = await call('open', { path: 'app', trustedVite: true })
+  assert.equal(trusted.kind, 'vite')
+  assert.ok(trusted.url)
+  assert.equal(trusted.consent, undefined)
+  const response = await fetch(trusted.url)
+  assert.equal(response.status, 500)
+  assert.match(await response.text(), /Vite 构建失败/)
+  await call('close')
+  assert.equal((await call('status', {})).consent, undefined)
+})
