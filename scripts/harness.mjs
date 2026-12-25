@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { chromium } from 'playwright-core'
+import { zipSync } from 'fflate'
 const home = resolve('.sandbox'),
   dir = join(home, 'profiles/web'),
   f = join(dir, 'package.json'),
@@ -94,9 +95,9 @@ try {
     const drafted = await p
       .waitForFunction(
         () =>
-          Array.from(document.querySelectorAll('[contenteditable=true], textarea[aria-label="修改需求"]')).some(
-            (e) => (e.textContent || e.value || '').includes('深蓝色'),
-          ),
+          Array.from(
+            document.querySelectorAll('[contenteditable=true], textarea[aria-label="修改需求"]'),
+          ).some((e) => (e.textContent || e.value || '').includes('深蓝色')),
         null,
         { timeout: 4000 },
       )
@@ -117,6 +118,18 @@ try {
   await click('打开项目')
   await p.frameLocator('iframe[title=网站预览]').getByText('远程页面').waitFor({ timeout: 5000 })
   if (await p.locator('.sites-link').count()) throw Error('远程预览不应显示源码关联区')
+  await p.getByTitle('返回站点列表').click()
+  await p.locator('#site-dir').waitFor()
+  const largeZip = Buffer.from(
+    zipSync(
+      { 'index.html': Buffer.from('<h1>大包预览</h1>'), 'data.bin': Buffer.alloc(17 * 1024 * 1024) },
+      { level: 0 },
+    ),
+  )
+  await p
+    .locator('input[type=file][accept*=zip]')
+    .setInputFiles({ name: 'large.zip', mimeType: 'application/zip', buffer: largeZip })
+  await p.frameLocator('iframe[title=网站预览]').getByText('大包预览').waitFor({ timeout: 15000 })
   await p.getByTitle('返回站点列表').click()
   await p.locator('#site-dir').waitFor()
   if (process.env.SITES_TEST_ZIP) {

@@ -3,21 +3,44 @@ import { projectPath, siteTools, workspaceOf } from './host/tools.ts'
 
 export const name = 'dsh-sites'
 export const inject = ['connection', 'sessions', 'sessionPersistence', 'workspaceRegistry', 'tools']
-const actions = new Set(['open', 'create', 'status', 'close', 'title', 'list', 'forget', 'removeFile', 'bind', 'importZip'])
+const actions = new Set([
+  'open',
+  'create',
+  'status',
+  'close',
+  'title',
+  'list',
+  'forget',
+  'removeFile',
+  'restoreFile',
+  'bind',
+  'importZip',
+])
 
 export async function parseRequest(request: Request) {
   if (request.method !== 'POST' || request.headers.get('x-dsh-sites') !== '1') return
   const type = request.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
   if (type === 'application/zip') {
     const sessionId = decodeURIComponent(request.headers.get('x-sites-session') ?? '')
-    if (!sessionId.trim()) return
-    const bytes = Buffer.from(await request.arrayBuffer())
-    if (!bytes.length) return
-    return { sessionId, action: 'importZip', payload: { bytes } }
+    if (!sessionId.trim() || !request.body || request.headers.get('content-length') === '0') return
+    return { sessionId, action: 'importZip', payload: { bytes: request.body } }
   }
   if (type !== 'application/json') return
-  const raw = await request.text()
-  if (raw.length > 262144) return
+  if (!request.body) return
+  const chunks: Uint8Array[] = []
+  let length = 0
+  const reader = request.body.getReader()
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+    length += value.byteLength
+    if (length > 262144) {
+      await reader.cancel()
+      return
+    }
+    chunks.push(value)
+  }
+  const raw = Buffer.concat(chunks).toString('utf8')
   const { sessionId, action, payload = {} } = JSON.parse(raw) ?? {}
   if (action === 'importZip' || !payload || typeof payload !== 'object' || Array.isArray(payload)) return
   return { sessionId, action, payload }
@@ -33,7 +56,7 @@ export function apply(ctx: any) {
       ctx.connection.fetch.register({
         path: '/api/dsh-sites',
         methods: ['POST'],
-        requestBody: 'buffered',
+        requestBody: 'streaming',
         async fetch(request: Request) {
           const reply = (status: number, data: any) =>
             Response.json(data, { status, headers: { 'cache-control': 'no-store' } })

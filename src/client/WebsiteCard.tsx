@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { siteTarget } from '../host/auto.ts'
+import { detectSite } from '../host/auto.ts'
 import css from './website.css'
 
 type Site = { path: string; title: string; staticOnly: boolean; live?: boolean }
@@ -14,26 +14,18 @@ function card(path: string, title: string, staticOnly: boolean): Site {
     title: (title || (/^https?:/i.test(path) ? path.split('/')[2] : fallback) || '我的网站').slice(0, 100),
   }
 }
-function resultTitle(msg: any) {
-  const text = (Array.isArray(msg?.content) ? msg.content : [])
-    .map((block: any) => (typeof block?.text === 'string' ? block.text : ''))
-    .join('\n')
-  const raw =
-    text.match(/<title\b[^>]*>([^<]{1,160})<\/title>/i)?.[1] ??
-    text.match(/^[^\r\n]*\btitle\s*[:=]\s*([^\r\n<]{1,120})/im)?.[1]
-  return raw?.replace(/\s+/g, ' ').trim().slice(0, 100) || ''
-}
-function add(sites: Site[], item: Site) {
+function add(sites: Site[], path: string, title: string, staticOnly: boolean) {
   const key = (path: string) =>
     path
       .replaceAll('\\', '/')
       .replace(/(?:^|\/)index\.html?$/i, '')
       .replace(/\/$/, '') || '.'
-  const prior = sites.find((s) => key(s.path) === key(item.path))
-  if (prior && !prior.staticOnly) {
-    item.path = prior.path
-    item.staticOnly = false
-  }
+  const prior = sites.find((s) => key(s.path) === key(path))
+  const item = card(
+    prior && !prior.staticOnly ? prior.path : path,
+    title || (prior?.live ? prior.title : ''),
+    staticOnly && prior?.staticOnly !== false,
+  )
   return [...sites.filter((s) => s !== prior), item]
 }
 export const definition = {
@@ -43,7 +35,7 @@ export const definition = {
     return { id: String(event.data.turn), role: event.type === 'turn/start' ? 'start' : 'update' }
   },
   start(_: any, { event }: any) {
-    return { turn: event.data.turn, calls: new Map(), sites: [] }
+    return { turn: event.data.turn, calls: new Map(), jobs: new Set<string>(), sites: [] }
   },
   update({ state }: any, { event }: any) {
     const data = event.data
@@ -60,12 +52,15 @@ export const definition = {
           'shell',
           'pwsh',
           'powershell',
+          'job_output',
         ].includes(data.name)
       )
         return state
       try {
         const args = JSON.parse(data.arguments)
         if (!args || typeof args !== 'object') return state
+        const job_id = args.job_id ?? args.jobId
+        if (data.name === 'job_output' && !state.jobs.has(job_id)) return state
         const title =
           typeof args.content === 'string'
             ? args.content.match(/<title\b[^>]*>([^<]{1,150})<\/title>/i)?.[1]?.trim()
@@ -75,7 +70,7 @@ export const definition = {
           ...state,
           calls: new Map(state.calls).set(String(data.callId), {
             name: data.name,
-            arguments: { file_path, path, command, input, patch },
+            arguments: { file_path, path, command, input, patch, job_id },
             title,
           }),
         }
@@ -87,11 +82,12 @@ export const definition = {
       call = state.calls.get(String(msg?.source?.callId))
     if (!call || !msg || msg.isError) return state
     const explicit = call.name === 'sites_create' || call.name === 'sites_open'
-    const content = Array.isArray(msg.content) ? msg.content : []
-    const path = explicit ? call.arguments.path : siteTarget(call, { isError: false, content })
+    const hit = detectSite(call, { ...msg, isError: false }, state.jobs)
+    if (hit?.jobId) return { ...state, jobs: new Set(state.jobs).add(hit.jobId) }
+    const path = explicit ? call.arguments.path : hit?.path
     if (typeof path !== 'string' || !path.trim()) return state
-    const title = call.title || (/^https?:/i.test(path) ? resultTitle(msg) : '')
-    return { ...state, sites: add(state.sites, card(path, title, !explicit)) }
+    const title = /^https?:/i.test(path) ? hit?.title : call.title
+    return { ...state, sites: add(state.sites, path, title || '', !explicit) }
   },
   buildLocationData({ state }: any, scope: string, previous: any) {
     if (scope !== 'turn' || !state?.sites.length) return null
@@ -124,7 +120,7 @@ export function WebsiteCards({ turn, openSite, readTitle, readActive }: any) {
           s.path === file.path || file.path.replaceAll('\\', '/').endsWith('/' + s.path.replaceAll('\\', '/')),
       )
     )
-      sites = add(sites, card(file.path, '', true))
+      sites = add(sites, file.path, '', true)
   }
   const list = sites.length ? sites : active ? [active] : []
   if (!list.length) return null

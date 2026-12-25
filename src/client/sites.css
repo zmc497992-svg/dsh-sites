@@ -184,7 +184,28 @@
   display: inline-flex;
   max-width: 100%;
 }
+.sites .sites-trash {
+  margin-top: 14px;
+  color: var(--sites-muted);
+}
+.sites .sites-trash summary {
+  cursor: pointer;
+}
+.sites .sites-trash > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.sites .sites-trash small {
+  display: block;
+}
+.sites .sites-trash span,
 .sites .site-chip > button:first-child {
+  white-space: pre;
+  min-width: 0;
+  display: block;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -249,8 +270,13 @@
   position: relative;
   flex: 1;
   min-width: 0;
-  overflow: auto;
+  overflow: hidden;
   background: light-dark(#e9ecf0, #0f1113);
+}
+.sites .preview-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
   padding: 12px;
   display: flex;
   justify-content: center;
@@ -267,8 +293,10 @@
 }
 .sites .annotator {
   position: absolute;
-  top: 12px;
-  right: 12px;
+  top: calc(8px + (100% - 16px) * var(--y));
+  left: calc(8px + (100% - 16px) * var(--x));
+  transform: translate(calc(-100% * var(--x)), calc(-100% * var(--y)));
+  overflow-wrap: anywhere;
   z-index: 5;
   width: 240px;
   max-width: calc(100% - 24px);
@@ -291,12 +319,35 @@
   color: var(--sites-muted);
   line-height: 1.8;
 }
-.sites .annotator ul {
-  padding-left: 17px;
+.sites .annotation-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
-.sites .annotator b {
-  color: var(--sites-text);
-  font-weight: 500;
+.sites .annotation-head h3 {
+  flex: 1;
+  cursor: grab;
+  margin: 0;
+  touch-action: none;
+  user-select: none;
+}
+.sites .annotation-head h3:active {
+  cursor: grabbing;
+}
+.sites .annotation-head button {
+  min-height: 24px;
+  padding: 1px 6px;
+}
+.sites .annotator[data-collapsed='true'] {
+  width: 116px;
+  padding: 6px 10px;
+}
+.sites .annotator .relocate {
+  color: var(--sites-accent);
+  font-size: 12px;
+}
+.sites .notes li span {
+  min-width: 0;
 }
 .sites .annotator label {
   display: flex;
@@ -318,13 +369,9 @@
   width: 100%;
   margin-top: 12px;
 }
-.sites .comments textarea,
 .sites textarea,
 .sites .notes {
   width: 100%;
-}
-.sites .comments {
-  gap: 12px;
 }
 .sites .comment {
   padding: 10px 0;
@@ -367,17 +414,15 @@
   container-type: inline-size;
   overflow: auto;
 }
-.sites .stage {
+.sites .preview-scroll {
   justify-content: safe center;
 }
 @container (max-width:650px) {
   .sites .annotator {
-    top: 8px;
-    right: 8px;
     width: 230px;
     max-height: calc(100% - 16px);
   }
-  .sites .stage {
+  .sites .preview-scroll {
     padding: 7px;
   }
   .sites .actions button:not(.primary),

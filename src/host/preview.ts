@@ -82,6 +82,7 @@ export async function startPreview(root: string, filename = 'index.html', static
     if (!next.has('index.html')) throw Error('Vite 构建缺少 index.html')
     assets = next
   }
+  const servedPages = new Set<string>()
   let pending: Promise<void> | undefined
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
@@ -147,6 +148,7 @@ export async function startPreview(root: string, filename = 'index.html', static
         const file = projectFile(root, path.resolve(vite ? publicDir : root, name))
         content = html ? readFileSync(file, 'utf8') : readFileSync(file)
       }
+      if (html) servedPages.add(path.resolve(root, name))
       if (html && script) {
         const page = typeof content === 'string' ? content : Buffer.from(content).toString('utf8')
         const head = /<head(?:\s[^>]*)?>/i.exec(page)
@@ -181,6 +183,7 @@ export async function startPreview(root: string, filename = 'index.html', static
   watcher.on('error', () => watcher.close())
   return {
     version: () => version,
+    served: (file: string) => [...servedPages].some(page => !path.relative(page, file)),
     url: `http://127.0.0.1:${address.port}/${filename === 'index.html' ? '' : encodeURIComponent(filename)}`,
     kind: project.kind,
     async close() {

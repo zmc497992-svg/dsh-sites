@@ -20,7 +20,34 @@ plugin.apply({effect:f=>f(),uiConversation:{events:{register:d=>def=d}},slots:{i
 let state=def.start(null,{event:{data:{turn:1}}});for(const [i,name,path,isError] of [[1,'sites_create','demo',false],[2,'write','demo/index.html',false],[3,'edit','failed.html',true]]){
 state=def.update({state},{event:{type:'tool/call',data:{callId:i,name,arguments:JSON.stringify({path,file_path:path})}}});state=def.update({state},{event:{type:'tool/result',data:{message:{isError,source:{callId:i}}}}})}
 const {view:Cards,props}=slots['conversation.chat.turnTail'];const data=def.buildLocationData({state},'turn');const show=(value,empty=false)=>root.render(<Cards {...props} turn={{turn:1,data:{get:key=>empty?null:key===data.key?value:null}}}/>);show(data.value);window.emptyCard=()=>show(undefined,true)
-let probe=def.start(null,{event:{data:{turn:2}}});const cmd="Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8080/' -TimeoutSec 5";probe=def.update({state:probe},{event:{type:'tool/call',data:{callId:'p1',name:'pwsh',arguments:JSON.stringify({command:cmd})}}});probe=def.update({state:probe},{event:{type:'tool/result',data:{message:{isError:false,source:{callId:'p1'},content:[{type:'text',text:'HTTP 200 title=颅脉明鉴 · 影像教学工作台\\r\\n\\r\\nFullName : x'}]}}}});const probeData=def.buildLocationData({state:probe},'turn');window.showProbe=()=>root.render(<Cards {...props} turn={{turn:2,data:{get:key=>key===probeData.key?probeData.value:null}}}/>)`,
+const url = location.origin + '/preview/'
+let callId = 10
+function run(state, name, args, text, extra = {}) {
+  callId++
+  state = def.update({state}, {event:{type:'tool/call',data:{callId,name,arguments:JSON.stringify(args)}}})
+  const message = {isError:false,source:{callId},content:[{type:'text',text}],...extra}
+  return def.update({state}, {event:{type:'tool/result',data:{message}}})
+}
+let probe = def.start(null,{event:{data:{turn:2}}})
+const job = {job_id:'pwsh-123'}
+const ready = '本地完整预览已启动：' + url
+probe = run(probe, 'shell', {command:'ls foo.html'}, 'foo.html')
+probe = run(probe, 'pwsh', {command:'node server.mjs 8080'}, 'started background job pwsh-123')
+probe = run(probe, 'job_output', {job_id:'pwsh-1234'}, ready)
+probe = run(probe, 'job_output', job, ready, {isError:true})
+probe = run(probe, 'job_output', job, ready, {value:{exitCode:1}})
+probe = run(probe, 'job_output', job, 'Docs: ' + url)
+if (def.buildLocationData({state:probe}, 'turn')) throw Error('Unconfirmed card')
+probe = run(probe, 'job_output', job, ready)
+const launched = def.buildLocationData({state:probe}, 'turn')
+if (launched?.value.length !== 1 || launched.value[0].path !== url || !launched.value[0].live) throw Error('Missing job card')
+const cmd = "Invoke-WebRequest -UseBasicParsing '" + url + "' -TimeoutSec 5"
+probe = run(probe, 'pwsh', {command:cmd}, 'HTTP 200 title=颅脉明鉴 · 影像教学工作台\\r\\n\\r\\nFullName : x')
+probe = run(probe, 'job_output', job, ready + '\\ntitle=unrelated log')
+probe = run(probe, 'bash', {command:'python serve.py'}, 'Listening on ' + url)
+const next = run(def.start(null,{event:{data:{turn:3}}}), 'job_output', job, ready)
+if (def.buildLocationData({state:next}, 'turn')) throw Error('Job leaked across turns')
+const probeData=def.buildLocationData({state:probe},'turn');window.showProbe=()=>root.render(<Cards {...props} turn={{turn:2,data:{get:key=>key===probeData.key?probeData.value:null}}}/>)`,
     loader: 'tsx',
     resolveDir: process.cwd(),
   },
@@ -29,13 +56,18 @@ let probe=def.start(null,{event:{data:{turn:2}}});const cmd="Invoke-WebRequest -
   bundle: true,
   write: false,
 })
-let lastOpen
+let previewRequests = 0
 const server = createServer(async (req, res) => {
+  if (req.url === '/preview/') {
+    previewRequests++
+    res.end('<title>Live preview</title>')
+    return
+  }
   if (req.method === 'POST') {
     let body = ''
     for await (const chunk of req) body += chunk
     const { sessionId, action, payload } = JSON.parse(body)
-    if (action === 'open') lastOpen = payload
+    if (action === 'open' && payload.live) previewRequests++
     res.end(JSON.stringify({ result: await handle(root, sessionId, action, payload) }))
     return
   }
@@ -85,11 +117,15 @@ try {
   await probeCard.waitFor()
   assert.equal(await p.locator('.ds-web-card').count(), 1)
   assert.equal(await probeCard.locator('strong').innerText(), '颅脉明鉴 · 影像教学工作台')
-  await probeCard.click()
-  for (let i = 0; i < 50 && !lastOpen; i++) await new Promise((resolve) => setTimeout(resolve, 100))
-  assert.equal(lastOpen?.live, true)
-  assert.equal(lastOpen?.path, 'http://127.0.0.1:8080/')
-  console.log('Probe card title and live preview OK')
+  assert.equal(previewRequests, 0)
+  const [request] = await Promise.all([
+    p.waitForRequest((req) => req.method() === 'POST' && req.postDataJSON()?.action === 'open'),
+    probeCard.click(),
+  ])
+  const { payload } = request.postDataJSON()
+  assert.equal(payload.live, true)
+  assert.equal(payload.path, `http://127.0.0.1:${server.address().port}/preview/`)
+  console.log('Background job isolation, retained probe title and click-only live preview OK')
 } finally {
   await browser?.close()
   server.close()

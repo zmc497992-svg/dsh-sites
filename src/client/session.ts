@@ -51,7 +51,8 @@ export function panelActions(ctx: any, id: string, send: Send = rpc) {
         try {
           return await send(target, action, payload)
         } catch (error) {
-          if (adopted || !sessionLost(error)) throw error
+          if (target !== id || !sessionLost(error) || mounted() !== active || (adopted && adopted !== active))
+            throw error
           adopted = active
           return send(active, action, payload)
         }

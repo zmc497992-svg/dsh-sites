@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { siteTarget } from '../src/host/auto.ts'
+import { detectSite, siteTarget } from '../src/host/auto.ts'
 import { apply, parseRequest } from '../src/index.ts'
 
 const success = { isError: false }
@@ -54,6 +54,60 @@ test('shell output requires a plausible local launch or explicit extraction dest
   )
 })
 
+test('HTML inputs, listings and log text are not shell writes or page probes', () => {
+  const shell = (command: string) =>
+    siteTarget({ name: 'shell', arguments: { command } }, { ...success, value: 'HTTP 200 title=日志' })
+  for (const cmd of [
+    'ls foo.html',
+    'cat foo.html',
+    'Get-Content page.htm',
+    'dir web/index.html',
+    'echo test.html',
+    'git diff index.html',
+    'rm stale.html',
+    'echo http://localhost:8080/',
+    'ls http://localhost:8080/a.html',
+    'curl http://localhost:8080/ http://localhost:8081/',
+  ]) assert.equal(shell(cmd), undefined, cmd)
+  assert.equal(shell('printf hello > "my site/index.html"'), 'my site/index.html')
+  assert.equal(shell('Set-Content -Path demo.htm -Value hello'), 'demo.htm')
+})
+
+test('only a successful known launcher can authorize its own job_output startup URL', () => {
+  const url = 'http://127.0.0.1:8421/demo/'
+  const start = (command: string, result = { ...success, value: 'started background job pwsh-123' }) =>
+    detectSite({ name: 'pwsh', arguments: { command } }, result)
+  assert.deepEqual(start('node server.mjs 8080'), { jobId: 'pwsh-123' })
+  assert.deepEqual(start('python serve.py'), { jobId: 'pwsh-123' })
+  assert.equal(start('npm test'), undefined)
+  assert.equal(start('echo node server.mjs'), undefined)
+  assert.equal(start('npx vite build'), undefined)
+  assert.equal(start('python serve.py', { isError: true, value: 'started background job pwsh-123' }), undefined)
+  const background = detectSite(
+    { name: 'bash', arguments: { command: 'python serve.py' } },
+    { ...success, value: { kind: 'background', jobId: 'bash-1' } },
+  )
+  assert.deepEqual(background, { jobId: 'bash-1' })
+  const jobs = new Set(['pwsh-123', 'bash-1'])
+  const output = (text: string, job_id = 'pwsh-123', extra = {}) =>
+    detectSite({ name: 'job_output', arguments: { job_id } }, { ...success, content: [{ text }], ...extra }, jobs)
+  for (const text of [
+    'listening on port 8080',
+    'Docs: ' + url,
+    'http://localhost:22/',
+    'https://example.org/',
+    'http://localhost:9000@evil.org/',
+  ]) assert.equal(output(text), undefined, text)
+  assert.deepEqual(output('', 'bash-1', { value: { stdout: 'Running on ' + url } }), { path: url })
+  assert.equal(output(url, 'pwsh-1234'), undefined)
+  assert.equal(output(url, 'pwsh-123', { isError: true }), undefined)
+  assert.equal(output(url, 'pwsh-123', { value: { exit_code: 1 } }), undefined)
+  assert.equal(output(url, 'pwsh-123', { meta: { exitCode: 2 } }), undefined)
+  assert.deepEqual(output('running\n本地完整预览已启动：' + url), { path: url })
+  assert.deepEqual(output('Serving HTTP on 127.0.0.1 port 8421 (' + url + ') ...'), { path: url })
+  assert.deepEqual(output(url), { path: url })
+})
+
 test('recognises local launchers, Chinese startup lines and successful page probes', () => {
   const shell = (command: string, text: string) =>
     siteTarget(
@@ -84,7 +138,7 @@ test('recognises local launchers, Chinese startup lines and successful page prob
   )
 })
 
-test('ZIP RPC preserves bytes, caps actual size and rejects JSON imports', async () => {
+test('ZIP RPC passes the unread stream and rejects JSON imports', async () => {
   let route: any
   apply({
     effect: (fn) => fn(),
@@ -102,10 +156,14 @@ test('ZIP RPC preserves bytes, caps actual size and rejects JSON imports', async
       headers: { 'content-type': type, 'x-sites-session': session, 'x-dsh-sites': marker },
     })
   const bytes = Buffer.alloc(20 * 1024 * 1024, 255)
-  const parsed = await parseRequest(request(bytes))
+  const upload = request(bytes)
+  const parsed = await parseRequest(upload)
+  assert.equal(route.requestBody, 'streaming')
   assert.equal(parsed?.sessionId, id)
   assert.equal(parsed?.action, 'importZip')
-  assert.ok(Buffer.isBuffer(parsed?.payload.bytes) && bytes.equals(parsed.payload.bytes))
+  assert.equal(parsed?.payload.bytes, upload.body)
+  assert.equal(upload.bodyUsed, false)
+  await upload.body.cancel()
   for (const req of [
     request('x', ''),
     request('x', '%'),

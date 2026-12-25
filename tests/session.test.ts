@@ -25,7 +25,9 @@ function mountedCtx(active: string) {
           : null,
     },
     get: (name: string) =>
-      name === 'conversation' ? { input: { for: (target: unknown) => (target === 'conv' ? input : undefined) } } : undefined,
+      name === 'conversation'
+        ? { input: { for: (target: unknown) => (target === 'conv' ? input : undefined) } }
+        : undefined,
   }
   return { ctx, drafts, focused: () => focused }
 }
@@ -61,6 +63,22 @@ test('panel adopts the mounted session when the cached session is gone', async (
   assert.deepEqual(seen.at(-1), ['live', 'status'])
   assert.deepEqual(await actions.call('list'), { path: 'demo' })
   assert.deepEqual(seen.at(-1), ['live', 'list'])
+})
+
+test('concurrent status and list both recover in either order without redirecting writes', async () => {
+  for (const first of ['status', 'list']) {
+    const { ctx } = mountedCtx('live')
+    const actions = panelActions(ctx, 'old', async (id, method) => {
+      if (id === 'old') throw Error('找不到该对话')
+      return `${id}:${method}`
+    })
+    const second = first === 'status' ? 'list' : 'status'
+    await assert.rejects(actions.call('removeFile'), /原对话/)
+    assert.deepEqual(await Promise.all([actions.call(first), actions.call(second)]), [
+      `live:${first}`,
+      `live:${second}`,
+    ])
+  }
 })
 
 test('non-session errors propagate and unrevisioned close is skipped', async () => {

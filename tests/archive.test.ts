@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import os, { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { zipSync } from 'fflate'
@@ -100,14 +100,94 @@ test('rejects symlinks, reparse points, encrypted entries and mismatched headers
   assert.deepEqual(await readdir(base), [])
 })
 
-test('accepts ZIP files larger than the old 16 MB input cap', async (t) => {
+test('imports actual ZIPs above 16 MiB from Buffer, absolute path and chunked Web stream', async (t) => {
   const base = await workspace(t)
-  const big = Buffer.alloc(17 * 1024 * 1024)
-  const zip = Buffer.from(zipSync({ 'index.html': big }))
-  assert.ok(zip.length < big.length)
-  const root = await importArchive(base, zip)
-  const html = await readFile(join(base, root, 'index.html'))
-  assert.equal(html.length, big.length)
+  const temp = await workspace(t)
+  t.mock.method(os, 'tmpdir', () => temp)
+  const size = 17 * 1024 * 1024
+  const bytes = zipSync({ 'index.html': Buffer.from('home'), 'big.bin': Buffer.alloc(size, 42) }, { level: 0 })
+  const zip = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length)
+  assert.ok(zip.length > 16 * 1024 * 1024)
+  const path = join(base, '网站.zip')
+  await writeFile(path, zip)
+  let offset = 0
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (offset >= zip.length) return controller.close()
+      const chunk = zip.subarray(offset, offset + 60001)
+      controller.enqueue(chunk)
+      offset += chunk.length
+    },
+  })
+  for (const input of [zip, path, body]) {
+    const root = await importArchive(base, input)
+    assert.equal(await readFile(join(base, root, 'index.html'), 'utf8'), 'home')
+    assert.equal((await stat(join(base, root, 'big.bin'))).size, size)
+  }
+  assert.equal((await stat(path)).size, zip.length)
+  assert.equal(body.locked, false)
+  assert.deepEqual(await readdir(temp), [])
+})
+
+test('reads a maximum ZIP comment and validates Deflate and local headers on disk', async (t) => {
+  const base = await workspace(t)
+  const path = join(base, 'site.zip')
+  const html = Buffer.alloc(1024 * 1024, 65)
+  const zip = Buffer.from(zipSync({ 'index.html': html }))
+  zip.writeUInt16LE(65535, zip.length - 2)
+  await writeFile(path, Buffer.concat([zip, Buffer.alloc(65535)]))
+  const root = await importArchive(base, path)
+  assert.deepEqual(await readFile(join(base, root, 'index.html')), html)
+  await assert.rejects(importArchive(base, 'site.zip'), /绝对路径/)
+  zip[30] ^= 1
+  await writeFile(path, Buffer.concat([zip, Buffer.alloc(65535)]))
+  await assert.rejects(importArchive(base, path), /损坏/)
+  assert.deepEqual((await readdir(base)).sort(), [root, 'site.zip'].sort())
+})
+
+test('cleans up interrupted uploads, unsafe paths and late CRC failures from request bodies', async (t) => {
+  const base = await workspace(t)
+  const temp = await workspace(t)
+  t.mock.method(os, 'tmpdir', () => temp)
+  const first = archive('index.html')
+  let saved = 0
+  const interrupted = new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        controller.enqueue(first)
+      },
+      async pull() {
+        const [dir] = await readdir(temp)
+        const [file] = await readdir(join(temp, dir))
+        saved = (await stat(join(temp, dir, file))).size
+        throw new Error('disconnect')
+      },
+    },
+    { highWaterMark: 0 },
+  )
+  await assert.rejects(importArchive(base, interrupted), /接收失败/)
+  assert.equal(saved, first.length)
+  assert.equal(interrupted.locked, false)
+  const corrupt = archive('index.html', 'assets/main.js')
+  corrupt[central(corrupt) - 1] ^= 1
+  const body = (zip: Buffer) => new Request('http://localhost/', { method: 'POST', body: new Uint8Array(zip) }).body!
+  await assert.rejects(importArchive(base, body(archive('index.html', '../escape'))), /不安全/)
+  await assert.rejects(importArchive(base, body(corrupt)), /校验/)
+  assert.deepEqual(await readdir(base), [])
+  assert.deepEqual(await readdir(temp), [])
+})
+
+test('rejects extra bytes inside the declared Deflate range even if size and CRC match', async (t) => {
+  const base = await workspace(t)
+  const zip = Buffer.from(zipSync({ 'index.html': Buffer.alloc(1024) }))
+  const at = central(zip)
+  const padded = Buffer.concat([zip.subarray(0, at), Buffer.from([1]), zip.subarray(at)])
+  const packed = zip.readUInt32LE(18) + 1
+  padded.writeUInt32LE(packed, 18)
+  padded.writeUInt32LE(packed, at + 1 + 20)
+  padded.writeUInt32LE(at + 1, padded.length - 6)
+  await assert.rejects(importArchive(base, padded), /校验/)
+  assert.deepEqual(await readdir(base), [])
 })
 
 test('limits expansion even with forged sizes and rolls back late CRC failures', async (t) => {

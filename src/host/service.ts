@@ -1,4 +1,16 @@
-import { mkdir, realpath, readFile, writeFile, rename, stat, readdir, lstat, unlink } from 'node:fs/promises'
+import {
+  mkdir,
+  realpath,
+  readFile,
+  writeFile,
+  rename,
+  stat,
+  readdir,
+  lstat,
+  unlink,
+  copyFile,
+  constants,
+} from 'node:fs/promises'
 import { resolve, relative, isAbsolute, basename, join, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { createHash, randomUUID } from 'node:crypto'
@@ -13,8 +25,30 @@ const active = new Map<string, any>(),
   consents = new Map<string, string>()
 const storage = join(homedir(), '.dsh-sites')
 const skippedDirs = new Set(['node_modules', 'dist', 'build', 'vendor', 'coverage', '__pycache__'])
+async function fileIdentity(file: string) {
+  const meta = await lstat(file, { bigint: true })
+  if (!meta.isFile() || meta.nlink !== 1n || (await realpath(file)) !== file)
+    throw Error('只能删除工作区内的普通网页文件')
+  return keyOf(
+    `${file}:${meta.dev}:${meta.ino}:${meta.birthtimeNs}:${meta.ctimeNs}:${meta.mtimeNs}:${meta.size}`,
+  )
+}
+function pagePath(base: string, value: unknown) {
+  if (
+    typeof value !== 'string' ||
+    value
+      .split('/')
+      .some((part) => !part || part.startsWith('.') || /[\\:\0]/.test(part) || skippedDirs.has(part))
+  )
+    throw Error('只能删除工作区内的网页文件')
+  if (!/\.html?$/i.test(value)) throw Error('只能删除 HTML 网页文件')
+  const file = resolve(base, value)
+  inside(base, file)
+  return file
+}
 async function workspacePages(base: string) {
   const pages: string[] = []
+  const identities: Record<string, string> = {}
   const queue: { dir: string; depth: number }[] = [{ dir: base, depth: 0 }]
   const seen = new Set<string>()
   let visited = 0
@@ -27,16 +61,22 @@ async function workspacePages(base: string) {
     for (const item of entries) {
       if (item.name.startsWith('.') || item.isSymbolicLink()) continue
       if (item.isDirectory()) {
-        if (depth < 4 && !skippedDirs.has(item.name)) queue.push({ dir: join(dir, item.name), depth: depth + 1 })
+        if (depth < 4 && !skippedDirs.has(item.name))
+          queue.push({ dir: join(dir, item.name), depth: depth + 1 })
         continue
       }
       if (!item.isFile() || !/\.html?$/i.test(item.name)) continue
       const rel = relative(base, join(dir, item.name)).replaceAll('\\', '/')
-      if (rel && !rel.startsWith('..')) pages.push(rel)
+      if (rel && !rel.startsWith('..')) {
+        pages.push(rel)
+        const token = await fileIdentity(join(dir, item.name)).catch(() => null)
+        if (token) identities[rel] = token
+      }
       if (pages.length >= 30) break
     }
   }
-  return pages.sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))
+  pages.sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))
+  return { pages, identities }
 }
 function inside(base: string, target: string) {
   const rel = relative(base, target)
@@ -59,11 +99,18 @@ async function save(key: string, value: any) {
   await rename(tmp, file)
 }
 const starter = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>我的网站</title><style>body{font:18px/1.7 system-ui;color:#162f49;background:#f8fafc;margin:0}main{max-width:840px;margin:auto;padding:18vh 8vw}small{color:#2363b4;letter-spacing:.18em}h1{font-size:clamp(36px,6vw,70px);line-height:1.2;letter-spacing:-.04em}p{color:#53677d;max-width:32em}</style></head><body><main><small>01 / HOME</small><h1>我的第一张网页</h1><p>在对话里描述你想要的网站，或继续修改这个页面。</p></main></body></html>`
-export async function handle(workspace: string, session: string, action: string, payload: any = {}): Promise<any> {
+export async function handle(
+  workspace: string,
+  session: string,
+  action: string,
+  payload: any = {},
+): Promise<any> {
   if (!workspace || !isAbsolute(workspace) || !session) throw Error('请先打开带有本地工作区的会话')
   const base = await realpath(workspace),
     key = JSON.stringify([base, session]),
-    recentKey = 'recent:' + base
+    recentKey = 'recent:' + base,
+    trashKey = 'trash:' + base,
+    trashDir = join(storage, 'trash', keyOf(base))
   const run = async () => {
     const current = active.get(key)
     const info = async (s: any) => {
@@ -73,6 +120,7 @@ export async function handle(workspace: string, session: string, action: string,
       return {
         recent,
         path: s.path,
+        annotationKey: s.root ? keyOf(JSON.stringify([base, session, s.target])) : undefined,
         name: s.name || basename(s.root),
         linked: s.linked,
         staticOnly: !!s.staticOnly,
@@ -88,7 +136,7 @@ export async function handle(workspace: string, session: string, action: string,
       current.rev = randomUUID()
     }
     if (action === 'status') return info(current)
-    if (action === 'list') return { pages: await workspacePages(base) }
+    if (action === 'list') return { ...(await workspacePages(base)), trash: await read(trashKey, []) }
     if (action === 'forget') {
       if (payload.all === true) {
         await save(recentKey, [])
@@ -103,38 +151,55 @@ export async function handle(workspace: string, session: string, action: string,
       return info(current)
     }
     if (action === 'removeFile') {
-      const value = payload.path
-      if (
-        typeof value !== 'string' ||
-        !value.trim() ||
-        value.includes('\0') ||
-        /^[\\/]|^[a-zA-Z]:/.test(value.trim()) ||
-        value.trim().split(/[\\/]/).includes('..')
-      )
-        throw Error('只能删除工作区内的网页文件')
-      const rel = value.trim().replaceAll('\\', '/')
-      if (!/\.html?$/i.test(rel)) throw Error('只能删除 HTML 网页文件')
-      const target = resolve(base, rel)
-      inside(base, target)
-      let real: string
-      try {
-        real = await realpath(target)
-      } catch (e) {
-        if (e.code === 'ENOENT' || e.code === 'ENOTDIR') throw Error('找不到这个网页文件')
-        throw e
+      const target = pagePath(base, payload.path)
+      const verify = async () => {
+        if ((await fileIdentity(target)) !== payload.identity) throw Error('网页已变化，请刷新列表后重新确认')
+        for (const site of active.values()) {
+          if (site.root && (!relative(join(site.root, site.filename), target) || site.preview.served(target)))
+            throw Error('该网页正在预览，请先关闭相关会话中的预览')
+        }
       }
-      inside(base, real)
-      const meta = await lstat(target)
-      if (meta.isSymbolicLink() || !meta.isFile() || real !== target)
-        throw Error('只能删除工作区内的普通网页文件')
-      if (current && (target === current.target || (current.root && target === join(current.root, current.filename))))
-        throw Error('请先关闭当前预览后再删除')
-      await unlink(target)
-      const normalized = relative(base, target).replaceAll('\\', '/')
-      const dir = normalized.replace(/\/?index\.html?$/i, '')
-      const recent = await read(recentKey, [])
-      const next = recent.filter((p: string) => p !== normalized && p !== dir)
+      await verify()
+      const recent: string[] = await read(recentKey, [])
+      const trash = await read(trashKey, [])
+      const item = { id: randomUUID(), path: payload.path, time: Date.now() }
+      const backup = join(trashDir, item.id)
+      await mkdir(trashDir, { recursive: true, mode: 0o700 })
+      await copyFile(target, backup, constants.COPYFILE_EXCL)
+      try {
+        await save(trashKey, [item, ...trash])
+        await verify()
+        await unlink(target)
+      } catch (error) {
+        await save(trashKey, trash)
+        await unlink(backup)
+        throw error
+      }
+      const next = recent.filter(
+        (p) => relative(resolve(base, p), target) && relative(resolve(base, p, 'index.html'), target),
+      )
       if (next.length !== recent.length) await save(recentKey, next)
+      return info(current)
+    }
+    if (action === 'restoreFile') {
+      const trash = await read(trashKey, [])
+      const item = trash.find((entry) => entry.id === payload.id)
+      if (!item || !/^[a-f0-9-]{36}$/.test(item.id)) throw Error('未找到该回收记录')
+      const target = pagePath(base, item.path)
+      if ((await realpath(dirname(target))) !== dirname(target)) throw Error('原目录已变化，无法恢复')
+      const backup = join(trashDir, item.id)
+      await fileIdentity(backup)
+      try {
+        await copyFile(backup, target, constants.COPYFILE_EXCL)
+      } catch (error) {
+        if (error.code === 'EEXIST') throw Error('同名文件已存在，未覆盖，请先重命名后再恢复')
+        throw error
+      }
+      await save(
+        trashKey,
+        trash.filter((entry) => entry.id !== item.id),
+      )
+      await unlink(backup)
       return info(current)
     }
     if (action === 'close') {
@@ -243,7 +308,7 @@ export async function handle(workspace: string, session: string, action: string,
       let file = (await stat(target)).isFile()
       if (file && /\.zip$/i.test(target)) {
         if (payload.defer) return { path: payload.path }
-        target = resolve(base, await importArchive(base, await readFile(target)))
+        target = resolve(base, await importArchive(base, target))
         inside(base, target)
         payload.staticOnly = true
         file = (await stat(target)).isFile()
@@ -260,7 +325,11 @@ export async function handle(workspace: string, session: string, action: string,
         if (linked) current.linked = linked
         return info(current)
       }
-      if (!staticOnly && payload.trustedVite !== true && detectProject(root, filename, false).kind === 'vite') {
+      if (
+        !staticOnly &&
+        payload.trustedVite !== true &&
+        detectProject(root, filename, false).kind === 'vite'
+      ) {
         active.delete(key)
         consents.set(key, payload.path)
         await current?.preview.close()
@@ -289,8 +358,9 @@ export async function handle(workspace: string, session: string, action: string,
     if (!current || payload.revision !== current.rev) throw Error('草稿已变化，请刷新后重新选择')
     throw Error('当前操作不可用')
   }
-  const task = (locks.get(key) || Promise.resolve()).then(run, run)
-  locks.set(key, task)
+  // Previews are per session, but deletion and history must serialize across the workspace.
+  const task = (locks.get(base) || Promise.resolve()).then(run, run)
+  locks.set(base, task)
   try {
     return await task
   } catch (e) {
@@ -306,7 +376,7 @@ export async function handle(workspace: string, session: string, action: string,
     if (Object.hasOwn(errors, e.code)) throw Error(errors[e.code])
     throw e
   } finally {
-    if (locks.get(key) === task) locks.delete(key)
+    if (locks.get(base) === task) locks.delete(base)
   }
 }
 export async function shutdown() {

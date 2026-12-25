@@ -77,7 +77,7 @@ test('single HTML, web subfolder, source and local URL boundaries', async (t) =>
   await assert.rejects(call('removeFile', { path: 'vite.config.ts' }), /HTML/)
   await assert.rejects(call('removeFile', { path: '../outside.html' }), /工作区内/)
   await assert.rejects(call('removeFile', { path: 'missing.html' }), /找不到/)
-  await call('removeFile', { path: 'web/index.html' })
+  await call('removeFile', { path: 'web/index.html', identity: listed.identities['web/index.html'] })
   assert.deepEqual((await call('list', {})).pages, ['作品 展示.html'])
 })
 test('Vite preview requires explicit consent before running project config', async (t) => {

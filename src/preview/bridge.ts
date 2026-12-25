@@ -5,7 +5,30 @@ function install() {
     origin = '',
     chosen: HTMLElement,
     over: HTMLElement
-  const send = (type: string, data = {}) => parent.postMessage({ channel, type, ...data }, origin)
+  const send = (type: string, data = {}) =>
+    parent.postMessage(
+      { channel, type, path: location.pathname, title: document.title.slice(0, 160), ...data },
+      origin,
+    )
+  function describe(el: HTMLElement) {
+    const path = []
+    for (let node = el; node && node !== document.documentElement; node = node.parentElement) {
+      let index = 1
+      for (let s = node.previousElementSibling; s; s = s.previousElementSibling)
+        if (s.localName === node.localName) index++
+      path.unshift(`${node.localName}:nth-of-type(${index})`)
+    }
+    const id =
+      el.id && el.id.length <= 128 && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1
+        ? el.id
+        : ''
+    return {
+      id,
+      tag: el.localName,
+      label: el.innerText?.slice(0, 120) || el.localName,
+      selector: ['html', ...path].join(' > '),
+    }
+  }
   function paint(node: HTMLElement, on: boolean) {
     if (!node) return
     if (on) node.setAttribute('data-sites-active', '')
@@ -18,8 +41,19 @@ function install() {
   addEventListener(
     'message',
     (e) => {
-      if (!e.isTrusted || e.source !== parent || e.data?.type !== 'sites-mode') return
+      if (!e.isTrusted || e.source !== parent) return
       const data = e.data
+      if (data?.type === 'sites-check' && channel && data.channel === channel && e.origin === origin) {
+        e.stopImmediatePropagation()
+        for (const item of data.targets) {
+          const selector = item.id ? '#' + CSS.escape(item.id) : item.selector
+          const found = document.querySelectorAll(selector)
+          if (found.length === 1 && found[0] instanceof HTMLElement && found[0].localName === item.tag)
+            send('located', { key: item.key, ...describe(found[0]) })
+        }
+        return
+      }
+      if (data?.type !== 'sites-mode') return
       if (
         !e.origin ||
         e.origin === 'null' ||
@@ -33,6 +67,7 @@ function install() {
       channel = data.channel
       origin = e.origin
       mode = data.mode
+      send('page')
       paint(chosen, false)
       paint(over, false)
       chosen = undefined
@@ -65,17 +100,7 @@ function install() {
     paint(chosen, false)
     chosen = el
     paint(el, true)
-    const path = []
-    for (let n = el; n?.parentElement && path.length < 8; n = n.parentElement)
-      path.unshift(
-        n.localName + ':nth-child(' + (Array.from(n.parentElement?.children || []).indexOf(n) + 1) + ')',
-      )
-    send('select', {
-      id: el.dataset.dshId || null,
-      tag: el.localName,
-      label: el.innerText?.slice(0, 120) || el.localName,
-      selector: path.join(' > '),
-    })
+    send('select', describe(el))
   }
   addEventListener('click', select, true)
 }
