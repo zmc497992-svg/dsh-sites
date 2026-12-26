@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises'
 import { symlinkSync } from 'node:fs'
+import { zipSync } from 'fflate'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { localAddress, remoteAddress } from '../src/host/local.ts'
@@ -100,7 +101,8 @@ test('Vite preview requires explicit consent before running project config', asy
   assert.equal(gated.consent, 'app')
   assert.equal(gated.url, undefined)
   assert.equal((await call('status', {})).consent, 'app')
-  const trusted = await call('open', { path: 'app', trustedVite: true })
+  await assert.rejects(call('open', { path: 'app', trustedVite: true }), /确认运行/)
+  const trusted = await call('open', { path: 'app', trustedVite: true, instanceId: gated.instanceId })
   assert.equal(trusted.kind, 'vite')
   assert.ok(trusted.url)
   assert.equal(trusted.consent, undefined)
@@ -109,4 +111,29 @@ test('Vite preview requires explicit consent before running project config', asy
   assert.match(await response.text(), /Vite 构建失败/)
   await call('close')
   assert.equal((await call('status', {})).consent, undefined)
+  const byFile = await call('open', { path: 'app/index.html' })
+  assert.equal(byFile.consent, 'app')
+  await assert.rejects(
+    call('open', { path: 'app', instanceId: gated.instanceId, trustedVite: true }),
+    /确认运行/,
+  )
+  const staticPage = await call('open', {
+    path: byFile.consent,
+    instanceId: byFile.instanceId,
+    staticOnly: true,
+  })
+  assert.equal(staticPage.kind, 'html')
+  await call('close')
+  assert.equal((await call('open', { path: 'app/index.html' })).kind, 'html')
+  assert.equal((await call('open', { path: 'app', chooseMode: true })).consent, 'app')
+  const bytes = Buffer.from(
+    zipSync({ 'index.html': Buffer.from('home'), 'vite.config.js': Buffer.from('throw Error()') }),
+  )
+  const imported = await call('importZip', { bytes })
+  assert.equal(imported.kind, 'html')
+  assert.equal(imported.canSwitch, true)
+  await call('close')
+  const reopened = await call('open', { path: imported.path })
+  assert.equal(reopened.kind, 'html')
+  assert.equal((await call('open', { path: imported.path, chooseMode: true })).consent, imported.path)
 })

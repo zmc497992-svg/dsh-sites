@@ -7,17 +7,20 @@ type Props = {
   call: (action: string, payload?: any) => Promise<any>
   draft?: (text: string) => void
   session: string
+  currentSession?: () => string
 }
 export default function SitesPanel(props: Props) {
   return <Workspace key={props.session} {...props} />
 }
-function Workspace({ call, draft, session }: Props) {
+function Workspace({ call, draft, session, currentSession }: Props) {
+  const sessionId = () => currentSession?.() ?? session
+  const sequence = useRef(0)
   const zip = useRef<HTMLInputElement>(null)
   const [binding, setBinding] = useState(''),
     [dragging, setDragging] = useState(false)
   useEffect(() => {
     const onError = (event: CustomEvent) => {
-      if (event.detail?.id === session && typeof event.detail.message === 'string')
+      if (event.detail?.id === sessionId() && typeof event.detail.message === 'string')
         setError(event.detail.message)
     }
     document.addEventListener('sites-open-error', onError)
@@ -36,9 +39,11 @@ function Workspace({ call, draft, session }: Props) {
     [listing, setListing] = useState<{
       pages: string[]
       identities: Record<string, string>
-      trash: { id: string; path: string; time: number }[]
+      trash: { id: string; path: string; time: number; size: number }[]
     }>({ pages: [], identities: {}, trash: [] }),
     [listRevision, reloadList] = useState(0),
+    [expanded, expand] = useState(false),
+    [search, setSearch] = useState(''),
     [path, setPath] = useState(''),
     [mode, setMode] = useState('预览'),
     [noteCount, setNoteCount] = useState(0)
@@ -64,14 +69,15 @@ function Workspace({ call, draft, session }: Props) {
     setBusy(true)
     setError('')
     try {
-      const result = await call(action, { ...payload, revision: site.revision })
+      const result = await call(action, { ...payload, instanceId: site.instanceId, revision: site.revision })
+      sequence.current++
       setSite(result)
       reset()
       if (['create', 'open', 'close'].includes(action)) setWidth(0)
     } catch (e) {
       fail(e)
     } finally {
-      if (action === 'removeFile' || action === 'restoreFile') reloadList((n) => n + 1)
+      if (['removeFile', 'restoreFile', 'purgeTrash'].includes(action)) reloadList((n) => n + 1)
       setBusy(false)
     }
   }
@@ -80,11 +86,13 @@ function Workspace({ call, draft, session }: Props) {
     let timer: ReturnType<typeof setTimeout> | undefined
     const check = () => {
       if (!mounted) return
+      const serial = ++sequence.current
       current
         .current('status', {})
         .then((data) => {
-          if (!mounted || !data) return
+          if (!mounted || !data || serial !== sequence.current) return
           setSite((old) =>
+            old.instanceId !== data.instanceId ||
             old.revision !== data.revision ||
             old.linked !== data.linked ||
             old.consent !== data.consent ||
@@ -94,7 +102,7 @@ function Workspace({ call, draft, session }: Props) {
           )
         })
         .catch((e) => {
-          if (mounted) fail(e)
+          if (mounted && serial === sequence.current) fail(e)
         })
     }
     const schedule = () => {
@@ -104,7 +112,7 @@ function Workspace({ call, draft, session }: Props) {
     }
     syncRef.current = schedule
     const onRefresh = (event: Event) => {
-      if ((event as CustomEvent).detail?.id === session) schedule()
+      if ((event as CustomEvent).detail?.id === sessionId()) schedule()
     }
     window.addEventListener('sites-refresh', onRefresh)
     void check()
@@ -142,7 +150,7 @@ function Workspace({ call, draft, session }: Props) {
     if (site.url || site.consent) return
     let live = true
     current
-      .current('list', {})
+      .current('list', { expanded })
       .then((data) => {
         if (live) setListing(data)
       })
@@ -155,7 +163,7 @@ function Workspace({ call, draft, session }: Props) {
     return () => {
       live = false
     }
-  }, [site.url, site.consent, listRevision])
+  }, [site.url, site.consent, listRevision, expanded])
   const warning = error && (
     <div role="alert" className="status err">
       <span>{error}</span>
@@ -169,7 +177,14 @@ function Workspace({ call, draft, session }: Props) {
       </button>
     </div>
   )
-  const otherPages = listing.pages.filter((p) => !site.recent?.includes(p)).slice(0, 12)
+  const available = listing.pages.filter((p) => !site.recent?.includes(p))
+  const otherPages = expanded
+    ? available.filter((p) => p.toLowerCase().includes(search.trim().toLowerCase()))
+    : available.slice(0, 12)
+  const purge = (ids: string[], label: string) => {
+    if (!window.confirm(`永久删除${label}？只清理回收区备份，无法恢复。`)) return
+    void run('purgeTrash', { ids, confirm: true })
+  }
   if (!site.url)
     return (
       <div
@@ -212,6 +227,9 @@ function Workspace({ call, draft, session }: Props) {
                 onClick={() => run('open', { path: site.consent, trustedVite: true })}
               >
                 运行并预览
+              </button>
+              <button disabled={busy} onClick={() => run('open', { path: site.consent, staticOnly: true })}>
+                仅静态预览
               </button>
               <button disabled={busy} onClick={() => run('close')}>
                 取消
@@ -292,9 +310,37 @@ function Workspace({ call, draft, session }: Props) {
                 </div>
               </>
             )}
+            <div className="pages-heading">
+              <h3>工作区网页</h3>
+              <button disabled={busy} onClick={() => reloadList((n) => n + 1)}>
+                刷新列表
+              </button>
+              <button
+                disabled={busy}
+                aria-expanded={expanded}
+                onClick={() => {
+                  expand(!expanded)
+                  setSearch('')
+                }}
+              >
+                {expanded ? '收起' : '查看更多'}
+              </button>
+            </div>
+            {expanded && (
+              <input
+                type="search"
+                aria-label="搜索工作区网页"
+                placeholder="按名称或路径搜索"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            )}
+            {expanded && !otherPages.length && <p className="note">没有匹配的网页</p>}
+            {expanded && listing.pages.length === 300 && (
+              <p className="note">仅展示扫描到的前 300 个网页，可在上方直接输入路径。</p>
+            )}
             {!!otherPages.length && (
               <>
-                <h3>工作区网页</h3>
                 <div className="chip-list">
                   {otherPages.map((p) => (
                     <span className="site-chip" key={p}>
@@ -321,6 +367,22 @@ function Workspace({ call, draft, session }: Props) {
             {!!listing.trash.length && (
               <details className="sites-trash">
                 <summary>回收区（{listing.trash.length}）</summary>
+                <div>
+                  <small>
+                    占用 {listing.trash.reduce((sum, item) => sum + item.size, 0).toLocaleString()} 字节
+                  </small>
+                  <button
+                    disabled={busy}
+                    onClick={() =>
+                      purge(
+                        listing.trash.map((item) => item.id),
+                        `回收区内这 ${listing.trash.length} 项`,
+                      )
+                    }
+                  >
+                    清空回收区
+                  </button>
+                </div>
                 {listing.trash.map((item) => (
                   <div key={item.id}>
                     <span>
@@ -329,6 +391,13 @@ function Workspace({ call, draft, session }: Props) {
                     </span>
                     <button disabled={busy} onClick={() => run('restoreFile', { id: item.id })}>
                       恢复
+                    </button>
+                    <button
+                      disabled={busy}
+                      className="purge"
+                      onClick={() => purge([item.id], `「${item.path}」`)}
+                    >
+                      永久删除
                     </button>
                   </div>
                 ))}
@@ -361,7 +430,7 @@ function Workspace({ call, draft, session }: Props) {
             ⤢
           </button>
           <a
-            href={site.url}
+            href={frameUrl}
             target="_blank"
             rel="noopener noreferrer"
             title="在浏览器打开"
@@ -380,6 +449,11 @@ function Workspace({ call, draft, session }: Props) {
             </button>
           ))}
         </div>
+        {site.canSwitch && (
+          <button disabled={busy} onClick={() => run('open', { path: site.path, chooseMode: true })}>
+            {site.kind === 'vite' ? 'Vite · 切换' : '静态 · 切换'}
+          </button>
+        )}
         <select aria-label="预览宽度" value={width} onChange={(e) => setWidth(Number(e.target.value))}>
           <option value={0}>适应窗口</option>
           <option value={1440}>桌面 1440</option>
@@ -390,7 +464,7 @@ function Workspace({ call, draft, session }: Props) {
       {local && (
         <div className="sites-link">
           <span>正在预览本地服务。可尝试匹配工作区源码，或手动指定编辑副本。</span>
-          <button type="button" disabled={busy} onClick={() => run('open', { path: site.path })}>
+          <button type="button" disabled={busy} onClick={() => run('open', { path: site.url })}>
             匹配源码
           </button>
           <form

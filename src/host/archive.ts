@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, open, rm, statfs, type FileHandle } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, rename, rm, statfs, type FileHandle } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import os from 'node:os'
 import { basename, dirname, isAbsolute, join, posix } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -286,9 +287,12 @@ export async function importArchive(base: string, input: ArchiveInput): Promise<
     return await withArchive(input, async (source, length) => {
       const entries = await readEntries(source, length)
       const target = sitePath(entries)
-      root = await mkdtemp(join(base, 'site-'))
+      root = await mkdtemp(join(base, '.sites-import-'))
       for (const entry of entries) await extract(source, entry, root)
-      return posix.join(basename(root), target)
+      const ready = join(base, 'site-' + randomUUID().slice(0, 13))
+      await rename(root, ready)
+      root = ready
+      return posix.join(basename(ready), target)
     })
   } catch (error) {
     if (root) {

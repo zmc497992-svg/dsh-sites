@@ -22,7 +22,18 @@ import { matchSource } from './match.ts'
 import { importArchive } from './archive.ts'
 const active = new Map<string, any>(),
   locks = new Map<string, Promise<any>>(),
-  consents = new Map<string, string>()
+  workspaces = new Map<string, Promise<any>>(),
+  consents = new Map<string, { path: string; target: string; instanceId: string; linked?: string }>()
+
+async function serialized(queue: Map<string, Promise<any>>, key: string, run: () => Promise<any>) {
+  const task = (queue.get(key) || Promise.resolve()).then(run, run)
+  queue.set(key, task)
+  try {
+    return await task
+  } finally {
+    if (queue.get(key) === task) queue.delete(key)
+  }
+}
 const storage = join(homedir(), '.dsh-sites')
 const skippedDirs = new Set(['node_modules', 'dist', 'build', 'vendor', 'coverage', '__pycache__'])
 async function fileIdentity(file: string) {
@@ -46,13 +57,15 @@ function pagePath(base: string, value: unknown) {
   inside(base, file)
   return file
 }
-async function workspacePages(base: string) {
+async function workspacePages(base: string, expanded: boolean) {
+  const limit = expanded ? 300 : 30
+  const maxDirs = expanded ? 1000 : 200
   const pages: string[] = []
   const identities: Record<string, string> = {}
   const queue: { dir: string; depth: number }[] = [{ dir: base, depth: 0 }]
   const seen = new Set<string>()
   let visited = 0
-  while (queue.length && pages.length < 30 && visited < 200) {
+  while (queue.length && pages.length < limit && visited < maxDirs) {
     const { dir, depth } = queue.shift()!
     if (seen.has(dir)) continue
     seen.add(dir)
@@ -61,7 +74,7 @@ async function workspacePages(base: string) {
     for (const item of entries) {
       if (item.name.startsWith('.') || item.isSymbolicLink()) continue
       if (item.isDirectory()) {
-        if (depth < 4 && !skippedDirs.has(item.name))
+        if (depth < (expanded ? 8 : 4) && !skippedDirs.has(item.name) && queue.length + visited < maxDirs)
           queue.push({ dir: join(dir, item.name), depth: depth + 1 })
         continue
       }
@@ -72,7 +85,7 @@ async function workspacePages(base: string) {
         const token = await fileIdentity(join(dir, item.name)).catch(() => null)
         if (token) identities[rel] = token
       }
-      if (pages.length >= 30) break
+      if (pages.length >= limit) break
     }
   }
   pages.sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))
@@ -90,6 +103,11 @@ async function read(key: string, fallback: any) {
     if (e.code === 'ENOENT') return fallback
     throw e
   }
+}
+type Recent = { path: string; staticOnly?: boolean }
+async function history(key: string): Promise<Recent[]> {
+  const items: (string | Recent)[] = await read(key, [])
+  return items.map((entry) => (typeof entry === 'string' ? { path: entry } : entry))
 }
 async function save(key: string, value: any) {
   await mkdir(storage, { recursive: true, mode: 0o700 })
@@ -114,11 +132,13 @@ export async function handle(
   const run = async () => {
     const current = active.get(key)
     const info = async (s: any) => {
-      const recent = await read(recentKey, [])
-      const consent = consents.get(key)
-      if (!s) return { recent, consent }
+      const recent = (await history(recentKey)).map((item) => item.path)
+      const pending = consents.get(key)
+      if (!s) return { recent, consent: pending?.path, instanceId: pending?.instanceId }
       return {
         recent,
+        instanceId: s.instanceId,
+        canSwitch: s.canSwitch,
         path: s.path,
         annotationKey: s.root ? keyOf(JSON.stringify([base, session, s.target])) : undefined,
         name: s.name || basename(s.root),
@@ -128,7 +148,6 @@ export async function handle(
         url: s.preview.url,
         kind: s.preview.kind,
         revision: s.rev,
-        consent,
       }
     }
     if (current && current.version !== current.preview.version()) {
@@ -136,7 +155,14 @@ export async function handle(
       current.rev = randomUUID()
     }
     if (action === 'status') return info(current)
-    if (action === 'list') return { ...(await workspacePages(base)), trash: await read(trashKey, []) }
+    if (action === 'list') {
+      const trash = await read(trashKey, [])
+      for (const item of trash) {
+        if (item.size === undefined && /^[a-f0-9-]{36}$/.test(item.id))
+          item.size = (await lstat(join(trashDir, item.id)).catch(() => null))?.size ?? 0
+      }
+      return { ...(await workspacePages(base, payload.expanded === true)), trash }
+    }
     if (action === 'forget') {
       if (payload.all === true) {
         await save(recentKey, [])
@@ -145,7 +171,7 @@ export async function handle(
         if (!path.trim()) throw Error('请选择要移除的最近记录')
         await save(
           recentKey,
-          (await read(recentKey, [])).filter((p: string) => p !== path),
+          (await history(recentKey)).filter((entry) => entry.path !== path),
         )
       }
       return info(current)
@@ -160,9 +186,9 @@ export async function handle(
         }
       }
       await verify()
-      const recent: string[] = await read(recentKey, [])
+      const recent = await history(recentKey)
       const trash = await read(trashKey, [])
-      const item = { id: randomUUID(), path: payload.path, time: Date.now() }
+      const item = { id: randomUUID(), path: payload.path, time: Date.now(), size: (await stat(target)).size }
       const backup = join(trashDir, item.id)
       await mkdir(trashDir, { recursive: true, mode: 0o700 })
       await copyFile(target, backup, constants.COPYFILE_EXCL)
@@ -176,7 +202,8 @@ export async function handle(
         throw error
       }
       const next = recent.filter(
-        (p) => relative(resolve(base, p), target) && relative(resolve(base, p, 'index.html'), target),
+        ({ path }) =>
+          relative(resolve(base, path), target) && relative(resolve(base, path, 'index.html'), target),
       )
       if (next.length !== recent.length) await save(recentKey, next)
       return info(current)
@@ -202,7 +229,42 @@ export async function handle(
       await unlink(backup)
       return info(current)
     }
+    if (action === 'purgeTrash') {
+      const trash: { id: string }[] = await read(trashKey, [])
+      if (!Array.isArray(payload.ids) || !payload.ids.length || payload.confirm !== true)
+        throw Error('请确认要永久删除的回收记录')
+      const ids = new Set(payload.ids)
+      const chosen = trash.filter((item) => ids.has(item.id))
+      if (chosen.length !== ids.size || chosen.some((item) => !/^[a-f0-9-]{36}$/.test(item.id)))
+        throw Error('回收记录已变化，请刷新后再操作')
+      const removed = new Set<string>()
+      try {
+        for (const item of chosen) {
+          const file = join(trashDir, item.id)
+          try {
+            await fileIdentity(file)
+            await unlink(file)
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error
+          }
+          removed.add(item.id)
+        }
+      } finally {
+        await save(
+          trashKey,
+          trash.filter((item) => !removed.has(item.id)),
+        )
+      }
+      return info(current)
+    }
     if (action === 'close') {
+      const instance = current?.instanceId ?? consents.get(key)?.instanceId
+      if (
+        payload.instanceId !== undefined
+          ? payload.instanceId !== instance
+          : payload.revision !== undefined && payload.revision !== current?.rev
+      )
+        return info(current)
       active.delete(key)
       consents.delete(key)
       await current?.preview.close()
@@ -230,19 +292,12 @@ export async function handle(
       }
     }
     let linked: string | undefined
-    if (action === 'importZip') {
-      payload = {
-        path: await importArchive(base, payload.bytes),
-        staticOnly: true,
-      }
-      action = 'open'
-    }
     if (action === 'bind') {
       if (!current || current.rev !== payload.revision || current.preview.kind !== 'local')
         throw Error('页面已变化，请重新选择源码')
-      linked = current.path
+      linked = current.preview.url
       action = 'open'
-      payload = { path: payload.path, staticOnly: !payload.vite, trustedVite: !!payload.vite }
+      payload = { path: payload.path, staticOnly: payload.vite !== true }
     }
     if (action === 'create' || action === 'open') {
       if (typeof payload.path !== 'string' || !payload.path.trim() || payload.path.includes('\0'))
@@ -259,6 +314,7 @@ export async function handle(
         const attach = async (kind: 'local' | 'remote') => {
           const next = {
             name: url.host,
+            instanceId: randomUUID(),
             path: kind === 'remote' ? url.href : url.origin + url.pathname,
             preview: {
               url: url.href,
@@ -280,7 +336,7 @@ export async function handle(
             ? undefined
             : await matchSource(base, url.href).catch(() => undefined)
         if (!match) return attach('local')
-        linked = url.origin + url.pathname
+        linked = url.href
         payload = { path: match, staticOnly: true }
       }
       if (/^[\\/]{2}|:.*:/.test(payload.path) || payload.path.split(/[\\/]/).includes('..'))
@@ -306,13 +362,7 @@ export async function handle(
         target = await realpath(join(target, 'web'))
       inside(base, target)
       let file = (await stat(target)).isFile()
-      if (file && /\.zip$/i.test(target)) {
-        if (payload.defer) return { path: payload.path }
-        target = resolve(base, await importArchive(base, target))
-        inside(base, target)
-        payload.staticOnly = true
-        file = (await stat(target)).isFile()
-      }
+      if (file && /\.zip$/i.test(target) && payload.defer) return { path: payload.path }
       if (file && !/\.html?$/i.test(target)) throw Error('请选择 HTML、ZIP 或网站项目目录')
       if (!file && !(await stat(join(target, 'index.html')).catch(() => null))?.isFile())
         throw Error('目录中没有 index.html 或 web/index.html，请选择网站文件夹或具体的 HTML 文件。')
@@ -320,20 +370,46 @@ export async function handle(
       const root = file ? dirname(target) : target,
         filename = file ? basename(target) : 'index.html'
       inside(base, root)
-      const staticOnly = !!payload.staticOnly || file
+      const previous = await history(recentKey)
+      let vite = false
+      if (filename === 'index.html') {
+        try {
+          vite = detectProject(root, filename, false).kind === 'vite'
+        } catch (error) {
+          if (!payload.staticOnly && !file && !(error instanceof SyntaxError)) throw error
+        }
+      }
+      if (vite && file) {
+        target = root
+        file = false
+      }
+      const relativePath = relative(base, target).replaceAll('\\', '/') || '.'
+      const pending = consents.get(key)
+      const confirmed = pending && pending.target === target && pending.instanceId === payload.instanceId
+      if (payload.trustedVite === true && !confirmed) throw Error('请重新打开项目并确认运行 Vite')
+      if (confirmed) linked = pending.linked
+      const remembered = previous.find((item) => item.path === relativePath)?.staticOnly
+      const staticOnly =
+        !vite ||
+        payload.staticOnly === true ||
+        (!payload.chooseMode && !confirmed && remembered === true && !linked)
+      if (!staticOnly && !confirmed) {
+        if (!payload.chooseMode && current?.target === target && current.preview.kind === 'vite')
+          return info(current)
+        active.delete(key)
+        consents.set(key, {
+          path: relativePath,
+          target,
+          linked: linked ?? (current?.target === target ? current.linked : undefined),
+          instanceId: randomUUID(),
+        })
+        await current?.preview.close()
+        return info(null)
+      }
+      if (!staticOnly && payload.trustedVite !== true) throw Error('请先确认运行 Vite')
       if (current?.target === target && current.staticOnly === staticOnly) {
         if (linked) current.linked = linked
         return info(current)
-      }
-      if (
-        !staticOnly &&
-        payload.trustedVite !== true &&
-        detectProject(root, filename, false).kind === 'vite'
-      ) {
-        active.delete(key)
-        consents.set(key, payload.path)
-        await current?.preview.close()
-        return info(null)
       }
       const preview = await startPreview(root, filename, staticOnly, bridge)
       consents.delete(key)
@@ -345,24 +421,55 @@ export async function handle(
         linked,
         name: file ? filename : undefined,
         standalone: file,
-        path: relative(base, target).replaceAll('\\', '/') || '.',
+        instanceId: randomUUID(),
+        canSwitch: vite,
+        path: relativePath,
         preview,
         rev: randomUUID(),
         version: 0,
       }
       active.set(key, next)
       await current?.preview.close()
-      await save(recentKey, [...new Set([next.path, ...(await read(recentKey, []))])].slice(0, 6))
+      await save(
+        recentKey,
+        [
+          { path: next.path, staticOnly: vite ? staticOnly : undefined },
+          ...previous.filter((entry) => entry.path !== next.path),
+        ].slice(0, 6),
+      )
       return info(next)
     }
     if (!current || payload.revision !== current.rev) throw Error('草稿已变化，请刷新后重新选择')
     throw Error('当前操作不可用')
   }
-  // Previews are per session, but deletion and history must serialize across the workspace.
-  const task = (locks.get(base) || Promise.resolve()).then(run, run)
-  locks.set(base, task)
   try {
-    return await task
+    return await serialized(locks, key, async () => {
+      // Upload and extraction use a private directory, outside the shared workspace queue.
+      if (
+        action === 'open' &&
+        !payload.defer &&
+        typeof payload.path === 'string' &&
+        /\.zip$/i.test(payload.path) &&
+        !/^https?:/i.test(payload.path)
+      ) {
+        if (/^[\\/]{2}|:.*:/.test(payload.path) || payload.path.split(/[\\/]/).includes('..'))
+          throw Error('请选择工作区内的路径')
+        const file = resolve(base, payload.path)
+        inside(base, file)
+        const actual = await realpath(file)
+        inside(base, actual)
+        if (/\.zip$/i.test(actual) && (await stat(actual)).isFile()) {
+          payload = { bytes: actual }
+          action = 'importZip'
+        }
+      }
+      if (action === 'importZip') {
+        payload = { path: await importArchive(base, payload.bytes), staticOnly: true }
+        action = 'open'
+      }
+      if (action === 'status' || action === 'title' || action === 'list') return run()
+      return serialized(workspaces, base, run)
+    })
   } catch (e) {
     const errors = {
       ENOENT: '找不到站点文件，请检查路径后重试。',
@@ -375,8 +482,6 @@ export async function handle(
     }
     if (Object.hasOwn(errors, e.code)) throw Error(errors[e.code])
     throw e
-  } finally {
-    if (locks.get(base) === task) locks.delete(base)
   }
 }
 export async function shutdown() {

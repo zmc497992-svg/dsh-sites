@@ -10,7 +10,7 @@ export function htmlLink(path: string, cwd?: string) {
     const root = cwd.replaceAll('\\', '/').replace(/\/+$/, '') + '/'
     if (windows ? !value.toLowerCase().startsWith(root.toLowerCase()) : !value.startsWith(root)) return
   }
-  return { path, staticOnly: true }
+  return { path, staticOnly: !/(?:^|\/)index\.html$/i.test(value) }
 }
 
 export function localLink(path: string) {

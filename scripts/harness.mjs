@@ -1,37 +1,73 @@
 import { spawn } from 'node:child_process'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { readFile, writeFile, mkdir } from 'node:fs/promises'
+import { copyFile, mkdtemp, readFile, writeFile, mkdir, rm } from 'node:fs/promises'
 import { chromium } from 'playwright-core'
 import { zipSync } from 'fflate'
-const home = resolve('.sandbox'),
-  dir = join(home, 'profiles/web'),
-  f = join(dir, 'package.json'),
-  manifest = JSON.parse(await readFile(f, 'utf8'))
-if (manifest.name !== 'dsh-profile-web') throw Error('Expected isolated web profile')
-manifest.dsh.profile.bundles = [...new Set([...manifest.dsh.profile.bundles, 'dsh-sites'])]
-await writeFile(f, JSON.stringify(manifest, null, 2))
-const app = process.env.DSH_INSTALL_DIR || 'D:/大肥鱼',
-  cwd = join(home, 'sites-test'),
-  workspace = join(home, 'Documents/deepseek-harness/default-workspace')
-await mkdir(cwd, { recursive: true })
-await mkdir(workspace, { recursive: true })
-const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_HOME: home, USERPROFILE: home, HOME: home }
-const server = spawn(
-  join(app, 'DeepSeek Harness.exe'),
-  [
-    join(app, 'resources/app.asar/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js'),
-    'web',
-    '--no-open',
-    '--port',
-    '0',
-  ],
-  { cwd, env, windowsHide: true },
-)
-let browser,
-  logs = ''
+
+async function stage(home) {
+  const root = resolve(import.meta.dirname, '..')
+  const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+  const profile = join(home, 'profiles/web')
+  const dir = join(profile, 'node_modules/dsh-sites')
+  await mkdir(dir, { recursive: true })
+  for (const file of ['package.json', ...pkg.files]) await copyFile(join(root, file), join(dir, file))
+  const manifest = {
+    name: 'dsh-profile-web',
+    private: true,
+    dependencies: { 'dsh-sites': pkg.version },
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'dsh-sites'] } },
+  }
+  await writeFile(join(profile, 'package.json'), JSON.stringify(manifest))
+}
+
+const app = resolve(process.env.DSH_INSTALL_DIR || 'D:/大肥鱼')
+const home = await mkdtemp(join(tmpdir(), 'dsh-sites-'))
+const cwd = join(home, 'sites-test')
+const workspace = join(home, 'Documents/deepseek-harness/default-workspace')
+let server, browser
+let logs = ''
+function interrupt(signal) {
+  process.exitCode = signal === 'SIGINT' ? 130 : 143
+  server?.kill()
+  void browser?.close().catch(() => {})
+}
+process.once('SIGINT', interrupt)
+process.once('SIGTERM', interrupt)
 try {
+  await stage(home)
+  await mkdir(cwd, { recursive: true })
+  await mkdir(workspace, { recursive: true })
+  const env = {
+    ...process.env,
+    ELECTRON_RUN_AS_NODE: '1',
+    DSH_HOME: home,
+    USERPROFILE: home,
+    HOME: home,
+    TEMP: home,
+    TMP: home,
+    TMPDIR: home,
+    APPDATA: join(home, 'AppData/Roaming'),
+    LOCALAPPDATA: join(home, 'AppData/Local'),
+  }
+  if (process.exitCode) throw Error('Test interrupted')
+  server = spawn(
+    join(app, 'DeepSeek Harness.exe'),
+    [
+      join(app, 'resources/app.asar/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js'),
+      'web',
+      '--no-open',
+      '--port',
+      '0',
+    ],
+    { cwd, env, windowsHide: true },
+  )
   const url = await new Promise((ok, fail) => {
     const timer = setTimeout(() => fail(Error('Startup timeout')), 18000)
+    server.once('error', (err) => {
+      clearTimeout(timer)
+      fail(err)
+    })
     server.once('exit', (code) => {
       clearTimeout(timer)
       fail(Error('DSH exit ' + code))
@@ -46,7 +82,13 @@ try {
         }
       })
   })
-  browser = await chromium.launch({ channel: 'msedge' })
+  browser = await chromium.launch({
+    channel: 'msedge',
+    env: { ...process.env, TEMP: home, TMP: home, TMPDIR: home },
+    handleSIGINT: false,
+    handleSIGTERM: false,
+  })
+  if (process.exitCode) throw Error('Test interrupted')
   const p = await browser.newPage({ viewport: { width: 1440, height: 940 } })
   p.setDefaultTimeout(6000)
   p.on('pageerror', (e) => console.log('page', e.message.slice(0, 170)))
@@ -59,26 +101,23 @@ try {
   await p.goto(url, { waitUntil: 'domcontentloaded' })
   await p.locator('button').first().waitFor()
   const click = (t) => p.getByText(t, { exact: true }).last().click()
-  await p
-    .getByText('继续', { exact: true })
-    .last()
-    .click({ timeout: 1800 })
-    .catch(() => {})
-  await p
-    .getByRole('button', { name: '关闭', exact: true })
-    .last()
-    .click({ timeout: 1300 })
-    .catch(() => {})
-  await p
-    .getByRole('button', { name: '打开右侧边栏' })
-    .click({ timeout: 2000 })
-    .catch(() => {})
-  await p
-    .getByText('站点', { exact: true })
-    .first()
-    .click({ timeout: 1600 })
-    .catch(() => {})
-  await p.locator('#site-dir').waitFor()
+  // First-run dialogs and the sidebar mount independently on a fresh profile.
+  const field = p.locator('#site-dir')
+  const controls = [
+    p.getByText('继续', { exact: true }).last(),
+    p.getByRole('button', { name: '关闭', exact: true }).last(),
+    p.getByRole('button', { name: '打开右侧边栏' }),
+    p.getByText('站点', { exact: true }).first(),
+  ]
+  const deadline = Date.now() + 15000
+  while (!(await field.isVisible()) && Date.now() < deadline) {
+    for (const control of controls) {
+      if (await field.isVisible()) break
+      if (await control.isVisible()) await control.click({ timeout: 800 }).catch(() => {})
+    }
+    await field.waitFor({ timeout: 400 }).catch(() => {})
+  }
+  await field.waitFor()
   {
     const folder = 'portfolio-' + String(Date.now()).slice(-5)
     await p.locator('#site-dir').fill(folder)
@@ -92,18 +131,14 @@ try {
     await p.locator('#sites-comment').fill('把标题改为深蓝色')
     await click('添加批注')
     await click('放入对话草稿')
-    const drafted = await p
-      .waitForFunction(
-        () =>
-          Array.from(
-            document.querySelectorAll('[contenteditable=true], textarea[aria-label="修改需求"]'),
-          ).some((e) => (e.textContent || e.value || '').includes('深蓝色')),
-        null,
-        { timeout: 4000 },
-      )
-      .then(() => true)
-      .catch(() => false)
-    if (!drafted) throw Error('批注草稿未进入对话输入框或复制区')
+    const composer = p.locator('[role=textbox][contenteditable=true]:visible')
+    try {
+      await composer.filter({ hasText: '把标题改为深蓝色' }).waitFor()
+    } catch (cause) {
+      if (await p.getByLabel('修改需求', { exact: true }).isVisible())
+        throw Error('批注仅出现在复制区，未进入对话输入框', { cause })
+      throw cause
+    }
     await writeFile(join(workspace, folder, 'index.html'), '<h1>自动刷新</h1>')
     await p.frameLocator('iframe[title=网站预览]').getByText('自动刷新').waitFor({ timeout: 4000 })
   }
@@ -173,8 +208,18 @@ try {
   }
   console.log('Harness UI OK')
 } finally {
-  await browser?.close()
-  server.kill()
+  try {
+    await browser?.close()
+  } finally {
+    if (server?.pid && server.exitCode === null && server.signalCode === null) {
+      const exited = new Promise((done) => server.once('exit', done))
+      server.kill()
+      await exited
+    }
+    process.off('SIGINT', interrupt)
+    process.off('SIGTERM', interrupt)
+    await rm(home, { recursive: true, force: true, maxRetries: 8 })
+  }
   console.log(
     logs
       .split('\n')

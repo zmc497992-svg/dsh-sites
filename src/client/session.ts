@@ -42,6 +42,7 @@ export function panelActions(ctx: any, id: string, send: Send = rpc) {
     }
   }
   return {
+    currentSession: () => adopted || id,
     async call(action: string, payload: any = {}) {
       // Panel cleanup also runs on session switches. Explicit close carries the revision.
       if (action === 'close' && !Object.hasOwn(payload, 'revision')) return {}

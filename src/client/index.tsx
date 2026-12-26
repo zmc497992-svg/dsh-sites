@@ -11,6 +11,16 @@ export default {
   inject: ['uiConversation', 'slots', 'sidebarRightTabs', 'sidebarRight', 'sessions'],
   apply(ctx: any) {
     const right = ctx.sidebarRight
+    const previews = new Map<string, string>()
+    const panels = new Map<string, () => string>()
+    const request = async (id: string, action: string, payload: any = {}) => {
+      const before = previews.get(id)
+      const result = await rpc(id, action, payload)
+      if (result?.instanceId && (action !== 'status' || previews.get(id) === before))
+        previews.set(id, result.instanceId)
+      else if (action === 'close' && before === previews.get(id)) previews.delete(id)
+      return result
+    }
     const title = () => '站点'
     ctx.effect(
       () =>
@@ -40,7 +50,13 @@ export default {
               inject: (sessionId: string) => ({ sessionId }),
             },
             function SitesTab({ sessionId }: { sessionId: string }) {
-              const actions = useMemo(() => panelActions(ctx, sessionId), [sessionId])
+              const actions = useMemo(() => panelActions(ctx, sessionId, request), [sessionId])
+              React.useEffect(() => {
+                panels.set(sessionId, actions.currentSession)
+                return () => {
+                  panels.delete(sessionId)
+                }
+              }, [sessionId, actions])
               return <SitesPanel session={sessionId} {...actions} />
             },
           ),
@@ -50,7 +66,9 @@ export default {
     ctx.effect(
       () =>
         right.registerCloseHandler(name, (id: string) => {
-          void rpc(id, 'close').catch(console.warn)
+          const target = panels.get(id)?.() ?? id
+          const instanceId = previews.get(target)
+          if (instanceId) void request(target, 'close', { instanceId }).catch(console.warn)
         }),
       'Sites close',
     )
@@ -73,7 +91,7 @@ export default {
         if (!payload) return
         event.preventDefault()
         event.stopPropagation()
-        void rpc(id, 'open', payload)
+        void request(id, 'open', payload)
           .then(() => {
             window.dispatchEvent(new CustomEvent('sites-refresh', { detail: { id } }))
             if (!disposed && right.mounted.getSnapshot() === id) right.openTab(name, { revealIfOpened: true })
@@ -103,10 +121,6 @@ export default {
           name: 'conversation.chat.turnTail',
           id: 'dsh-sites-cards',
           inject: () => ({
-            readActive: () => {
-              const current = right.mounted.getSnapshot()
-              return current ? rpc(current, 'status', {}) : null
-            },
             readTitle: (path: string) => {
               const current = right.mounted.getSnapshot()
               return current ? rpc(current, 'title', { path }) : Promise.resolve(null)
@@ -114,7 +128,7 @@ export default {
             openSite: async ({ path, staticOnly, live }) => {
               const current = right.mounted.getSnapshot()
               if (!current) throw Error('请打开一个对话')
-              await rpc(current, 'open', { path, staticOnly, live })
+              await request(current, 'open', { path, staticOnly, live })
               window.dispatchEvent(new CustomEvent('sites-refresh', { detail: { id: current } }))
               if (right.mounted.getSnapshot() === current) right.openTab(name, { revealIfOpened: true })
             },

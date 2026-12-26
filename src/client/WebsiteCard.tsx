@@ -24,7 +24,7 @@ function add(sites: Site[], path: string, title: string, staticOnly: boolean) {
   const item = card(
     prior && !prior.staticOnly ? prior.path : path,
     title || (prior?.live ? prior.title : ''),
-    staticOnly && prior?.staticOnly !== false,
+    staticOnly && prior?.staticOnly !== false && !/(?:^|[\\/])index\.html$/i.test(path),
   )
   return [...sites.filter((s) => s !== prior), item]
 }
@@ -95,22 +95,8 @@ export const definition = {
     return { kind: 'turn', turn: state.turn, key: 'dsh-sites-cards', value: state.sites }
   },
 }
-export function WebsiteCards({ turn, openSite, readTitle, readActive }: any) {
+export function WebsiteCards({ turn, openSite, readTitle }: any) {
   let sites: Site[] = turn.data.get('dsh-sites-cards') || []
-  const [active, setActive] = useState<Site | null>(null)
-  useEffect(() => {
-    setActive(null)
-    if (sites.length) return
-    let live = true
-    Promise.resolve(readActive?.())
-      .then((data: any) => {
-        if (live && data?.path) setActive(card(data.path, data.name || '', !!data.staticOnly))
-      })
-      .catch(() => {})
-    return () => {
-      live = false
-    }
-  }, [sites.length, turn.turn])
   for (const file of turn.data.get('deliverables')?.presented || []) {
     if (
       typeof file.path === 'string' &&
@@ -122,12 +108,11 @@ export function WebsiteCards({ turn, openSite, readTitle, readActive }: any) {
     )
       sites = add(sites, file.path, '', true)
   }
-  const list = sites.length ? sites : active ? [active] : []
-  if (!list.length) return null
+  if (!sites.length) return null
   return (
     <div className="ds-web-cards">
       <style>{css}</style>
-      {list.map((site) => (
+      {sites.map((site) => (
         <WebsiteCard key={site.path} site={site} openSite={openSite} readTitle={readTitle} />
       ))}
     </div>

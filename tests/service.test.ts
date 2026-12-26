@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { zipSync } from 'fflate'
 
 test('separate sessions, unavailable editing actions, preview shutdown and reopening', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-service-'))
@@ -68,4 +69,95 @@ test('recycling keeps exact paths, verifies file identity and protects all sessi
   await assert.rejects(call('restoreFile', { id: trash[1].id }), /同名文件/)
   assert.equal(await readFile(join(root, 'index.html'), 'utf8'), 'do not overwrite')
   await assert.rejects(call('restoreFile', { id: '../index.html' }), /回收记录/)
+  const ids = [trash[1].id]
+  await assert.rejects(call('purgeTrash', { ids }), /请确认/)
+  await assert.rejects(call('purgeTrash', { ids: ['not-in-list'], confirm: true }), /已变化/)
+  const updated = await call('list')
+  await call('removeFile', { path: 'a.html', identity: updated.identities['a.html'] })
+  await call('purgeTrash', { ids, confirm: true })
+  const remaining = (await call('list')).trash
+  assert.equal(remaining.length, 1)
+  assert.equal(remaining[0].path, 'a.html')
+  assert.equal(remaining[0].size, 11)
+  assert.equal(await readFile(join(root, 'index.html'), 'utf8'), 'do not overwrite')
+  await call('purgeTrash', { ids: [remaining[0].id], confirm: true })
+  assert.deepEqual((await call('list')).trash, [])
+})
+
+test('stale close never discards a newer instance, including a reopened URL', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'sites-instances-'))
+  const { handle, shutdown } = await import('../src/host/service.ts')
+  t.after(async () => {
+    await shutdown()
+    await rm(root, { recursive: true, force: true })
+  })
+  const call = (a: string, p = {}) => handle(root, 'test', a, p)
+  const path = 'https://example.org/'
+  const first = await call('open', { path })
+  const next = await call('open', { path })
+  assert.notEqual(first.instanceId, next.instanceId)
+  assert.equal((await call('close', { instanceId: first.instanceId })).instanceId, next.instanceId)
+  assert.equal((await call('close', { revision: first.revision })).instanceId, next.instanceId)
+  assert.equal((await call('close', { instanceId: next.instanceId })).url, undefined)
+})
+
+test(
+  'paused ZIP upload does not block another session or expose partial files',
+  { timeout: 6000 },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'sites-stream-'))
+    const { handle, shutdown } = await import('../src/host/service.ts')
+    function barrier() {
+      let resolve: () => void
+      const promise = new Promise<void>((done) => {
+        resolve = done
+      })
+      return { promise, resolve }
+    }
+    const started = barrier()
+    const finish = barrier()
+    t.after(async () => {
+      finish.resolve()
+      await shutdown()
+      await rm(root, { recursive: true, force: true })
+    })
+    const bytes = new ReadableStream(
+      {
+        async pull(controller) {
+          started.resolve()
+          await finish.promise
+          controller.enqueue(zipSync({ 'index.html': Buffer.from('ok') }))
+          controller.close()
+        },
+      },
+      { highWaterMark: 0 },
+    )
+    const upload = handle(root, 'a', 'importZip', { bytes })
+    await started.promise
+    try {
+      const other = await handle(root, 'b', 'create', { path: 'other' })
+      assert.equal((await handle(root, 'b', 'status')).url, other.url)
+      assert.deepEqual((await handle(root, 'b', 'list')).pages, ['other/index.html'])
+    } finally {
+      finish.resolve()
+    }
+    const site = await upload
+    assert.ok(site.recent.includes('other'))
+    assert.ok((await fetch(site.url)).ok)
+    const zipFile = join(root, 'demo.zip')
+    await writeFile(zipFile, zipSync({ 'index.html': Buffer.from('path') }))
+    assert.equal((await handle(root, 'a', 'open', { path: 'demo.zip' })).kind, 'html')
+  },
+)
+
+test('expanded scan finds pages beyond the initial limit', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'sites-more-'))
+  const { handle, shutdown } = await import('../src/host/service.ts')
+  t.after(async () => {
+    await shutdown()
+    await rm(root, { recursive: true, force: true })
+  })
+  await Promise.all(Array.from({ length: 35 }, (_, i) => writeFile(join(root, `test-${i}.html`), 'ok')))
+  assert.equal((await handle(root, 'a', 'list')).pages.length, 30)
+  assert.equal((await handle(root, 'a', 'list', { expanded: true })).pages.length, 35)
 })

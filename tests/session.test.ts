@@ -73,11 +73,13 @@ test('concurrent status and list both recover in either order without redirectin
       return `${id}:${method}`
     })
     const second = first === 'status' ? 'list' : 'status'
+    assert.equal(actions.currentSession(), 'old')
     await assert.rejects(actions.call('removeFile'), /原对话/)
     assert.deepEqual(await Promise.all([actions.call(first), actions.call(second)]), [
       `live:${first}`,
       `live:${second}`,
     ])
+    assert.equal(actions.currentSession(), 'live')
   }
 })
 

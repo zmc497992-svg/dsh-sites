@@ -42,4 +42,11 @@ test('unique HTML association, ambiguity, explicit binding, error recovery', asy
   assert.equal(selected.linked, url)
   await assert.rejects(call('bind', { path: '.', revision: duplicate.revision }), /页面已变化/)
   await assert.rejects(call('create', { path: 'project' }), /已存在/)
+  const route = url + 'details.html?case=42#viewer'
+  const livePage = await call('open', { path: route, live: true })
+  const linked = await call('bind', { path: 'project', revision: livePage.revision })
+  assert.equal(linked.linked, route)
+  const original = await call('open', { path: linked.linked, previewOnly: true })
+  assert.equal(original.url, route)
+  assert.ok(!JSON.stringify(original.recent).includes('?case'))
 })

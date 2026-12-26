@@ -13,6 +13,7 @@ const actions = new Set([
   'forget',
   'removeFile',
   'restoreFile',
+  'purgeTrash',
   'bind',
   'importZip',
 ])
@@ -68,6 +69,12 @@ export function apply(ctx: any) {
             request.signal.throwIfAborted()
             const cwd = await workspaceOf(ctx, sessionId)
             if (action === 'create') projectPath(payload.path)
+            if (
+              action === 'close' &&
+              typeof payload.instanceId !== 'string' &&
+              typeof payload.revision !== 'string'
+            )
+              return invalid()
             const result = await handle(cwd, sessionId, action, payload)
             return reply(200, { result })
           } catch (error) {

@@ -41,12 +41,40 @@ const types = new Map(
   }),
 )
 
-export async function startPreview(root: string, filename = 'index.html', staticOnly = false, bridge?: string) {
+export async function startPreview(
+  root: string,
+  filename = 'index.html',
+  staticOnly = false,
+  bridge?: string,
+) {
   const project = detectProject(root, filename, staticOnly)
   root = project.root
   const vite = project.kind === 'vite' ? await localVite(root) : null
   const script = bridge ? `<script>${bridge.replace(/<\/script/gi, '<\\/script')}</script>` : ''
-  let publicDir = ''
+  const key = (file: string) => (process.platform === 'win32' ? file.toLowerCase() : file)
+  const requested = new Set([key(project.entry)])
+  let publicDir = path.join(root, 'public')
+  let dependencies = new Set<string>()
+  let graphReady = false
+  function relevant(name: string) {
+    const file = path.resolve(root, name)
+    if (requested.has(key(file))) return true
+    if (!vite || /(^|[\\/])node_modules([\\/]|$)/i.test(name)) return false
+    if (dependencies.has(key(file)) || (publicDir && key(file).startsWith(key(publicDir) + path.sep)))
+      return true
+    if (
+      /^(?:\.env(?:\..+)?|package(?:-lock)?\.json|[jt]sconfig.*\.json|(?:vite|postcss|tailwind)\.config\.[cm]?[jt]s)$/i.test(
+        name,
+      )
+    )
+      return true
+    // Before the first successful build or after an error, imports may still be unresolved.
+    return (
+      !graphReady &&
+      !/(^|[\\/])(dist|build|\.[^\\/]+|sites-build-[^\\/]+)([\\/]|$)/.test(name) &&
+      /\.(html?|[cm]?[jt]sx?|vue|svelte|json|s?css|sass|less|styl|svg|png|jpe?g|webp)$/i.test(name)
+    )
+  }
   let assets = new Map<string, string | Uint8Array>()
   let closed = false
   let version = 0
@@ -61,6 +89,10 @@ export async function startPreview(root: string, filename = 'index.html', static
   }
   async function render() {
     check()
+    const inputs = new Set<string>()
+    const track = (id: string) => {
+      if (path.isAbsolute(id)) inputs.add(key(path.normalize(id.split('?')[0])))
+    }
     const output = await vite.build({
       root,
       base: '/',
@@ -71,16 +103,24 @@ export async function startPreview(root: string, filename = 'index.html', static
           name: 'dsh-preview',
           enforce: 'pre',
           configResolved(config) {
-            publicDir = config.publicDir
+            publicDir = config.publicDir && path.resolve(config.publicDir)
+            config.configFileDependencies?.forEach(track)
+          },
+          generateBundle() {
+            for (const id of this.getModuleIds()) track(id)
+            for (const id of this.getWatchFiles()) track(id)
           },
         },
       ],
     })
     const next = new Map<string, string | Uint8Array>()
     for (const result of [output].flat())
-      for (const item of result.output) next.set(item.fileName, item.type === 'chunk' ? item.code : item.source)
+      for (const item of result.output)
+        next.set(item.fileName, item.type === 'chunk' ? item.code : item.source)
     if (!next.has('index.html')) throw Error('Vite 构建缺少 index.html')
     assets = next
+    dependencies = inputs
+    graphReady = true
   }
   const servedPages = new Set<string>()
   let pending: Promise<void> | undefined
@@ -109,7 +149,7 @@ export async function startPreview(root: string, filename = 'index.html', static
         })
         res.write(`event: version\ndata: ${version}\n\n`)
         eventClients.add(res)
-        req.on('close', () => eventClients.delete(res))
+        res.once('close', () => eventClients.delete(res))
         return
       }
       let name = decodeURIComponent((req.url ?? '').split('?')[0].slice(1))
@@ -136,6 +176,7 @@ export async function startPreview(root: string, filename = 'index.html', static
             pending = undefined
           }))
         } catch (e) {
+          graphReady = false
           res
             .writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' })
             .end(`Vite 构建失败，请修正后刷新\n${e.message}`)
@@ -145,7 +186,10 @@ export async function startPreview(root: string, filename = 'index.html', static
       let content = assets.get(name)
       if (content === undefined) {
         if (vite && !publicDir) throw Error()
-        const file = projectFile(root, path.resolve(vite ? publicDir : root, name))
+        const target = path.resolve(vite ? publicDir : root, name)
+        // Track valid requests even on 404, without granting served-page protection.
+        if (!vite) requested.add(key(target))
+        const file = projectFile(root, target)
         content = html ? readFileSync(file, 'utf8') : readFileSync(file)
       }
       if (html) servedPages.add(path.resolve(root, name))
@@ -170,26 +214,25 @@ export async function startPreview(root: string, filename = 'index.html', static
     for (const client of eventClients) client.write(': ping\n\n')
   }, 25000)
   heartbeat.unref()
+  let refresh: ReturnType<typeof setTimeout> | undefined
   const watcher = watch(root, { recursive: true }, (_, name) => {
-    if (
-      name &&
-      !/(^|[\\/])(node_modules|dist|build|\.[^\\/]+|sites-build-[^\\/]+)([\\/]|$)/.test(name) &&
-      /\.(html?|css|[cm]?[jt]sx?|vue|svelte|json|svg|png|jpe?g|webp)$/i.test(name)
-    ) {
-      version++
-      publish()
-    }
+    if (closed || !name || !relevant(name)) return
+    // Invalidate stale revisions immediately; coalesce only the SSE notification.
+    version++
+    clearTimeout(refresh)
+    refresh = setTimeout(publish, 120)
   })
   watcher.on('error', () => watcher.close())
   return {
     version: () => version,
-    served: (file: string) => [...servedPages].some(page => !path.relative(page, file)),
+    served: (file: string) => [...servedPages].some((page) => !path.relative(page, file)),
     url: `http://127.0.0.1:${address.port}/${filename === 'index.html' ? '' : encodeURIComponent(filename)}`,
     kind: project.kind,
     async close() {
       if (closed) return
       closed = true
       if (heartbeat) clearInterval(heartbeat)
+      clearTimeout(refresh)
       watcher.close()
       for (const client of eventClients) client.end()
       eventClients.clear()

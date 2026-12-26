@@ -1,6 +1,6 @@
 {
   "name": "dsh-sites",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "DeepSeek Sites · 网页预览与批注修改",
   "type": "module",
   "main": "./index.js",

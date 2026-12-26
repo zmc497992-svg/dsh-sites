@@ -83,6 +83,12 @@ try {
   await click('打开项目')
   await p.getByRole('button', { name: '运行并预览', exact: true }).waitFor()
   assert.equal(await p.locator('iframe').count(), 0)
+  await click('仅静态预览')
+  await p.frameLocator('iframe').getByText('Vite 示例').waitFor()
+  await p.getByTitle('返回站点列表').click()
+  await click('vite-demo/index.html')
+  await p.frameLocator('iframe').getByText('Vite 示例').waitFor()
+  await click('静态 · 切换')
   await click('运行并预览')
   await p.frameLocator('iframe').getByText('Vite 示例').waitFor()
   await writeFile(join(v, 'index.html'), '<h1>外部修改已刷新</h1>')
@@ -156,6 +162,96 @@ try {
   await iframe.getByText('标题甲').waitFor()
   await click('批注')
   assert.equal(await field.inputValue(), '会话保留')
+  const stored = () => p.evaluate(() => JSON.stringify(sessionStorage))
+  const privateData = /privateMail|13812345678|张三|MR1234|secretID|queryPrivate|hashPrivate|legacyLeak/
+  await p.evaluate(() => {
+    const key = Object.keys(sessionStorage).find(
+      (k) => k.startsWith('dsh-sites:notes:') && sessionStorage[k].includes('会话保留'),
+    )
+    sessionStorage[key] = JSON.stringify({
+      notes: [],
+      editing: {
+        text: '会话保留',
+        label: '姓名张三',
+        title: 'legacyLeak',
+        page: 'next.html?token=legacyLeak',
+        id: 'token-secretID',
+      },
+    })
+  })
+  await p.reload()
+  await iframe.getByText('下一页').click()
+  await click('批注')
+  await p.locator('.comment .relocate').waitFor()
+  assert.equal(await field.inputValue(), '会话保留')
+  assert.doesNotMatch(await stored(), privateData)
+  const sections = ['甲', '乙'].map((name) => `<section>${name}<button>查看</button></section>`)
+  const sensitive =
+    '<head><title>privateMail@example.org</title></head><p id="token-secretID">姓名：张三 手机13812345678 病历号MR1234</p>'
+  await writeFile(next, sensitive + sections.join(''))
+  const buttons = iframe.locator('section button')
+  await buttons.first().waitFor()
+  await p.locator('.comment .relocate').click()
+  await buttons.first().click()
+  await p.getByText('修改「查看」').waitFor()
+  await click('添加批注')
+  await writeFile(next, sensitive + sections.reverse().join(''))
+  await iframe.locator('section').first().filter({ hasText: '乙' }).waitFor()
+  await p.locator('.notes .relocate').waitFor()
+  await iframe.locator('p').click({ position: { x: 4, y: 4 } })
+  await field.fill('用户原文 token=keepMe')
+  assert.equal(await p.getByText('放入对话草稿').isDisabled(), true)
+  await p.locator('.notes .relocate').click()
+  await buttons.last().click()
+  await click('添加批注')
+  assert.doesNotMatch(await stored(), privateData)
+  assert.doesNotMatch(await panel.innerText(), privateData)
+  await click('放入对话草稿')
+  await p.waitForFunction(() => window.draft?.includes('用户原文 token=keepMe'))
+  assert.doesNotMatch(await p.evaluate(() => window.draft), privateData)
+  assert.match(await p.evaluate(() => window.draft), /section:nth-of-type\(2\)/)
+
+  const para = iframe.locator('p')
+  await para.evaluate(() => {
+    history.pushState({}, '', '/view?token=queryPrivate#hashPrivate')
+  })
+  await para.click({ position: { x: 4, y: 4 } })
+  await field.fill('核对路由')
+  await click('添加批注')
+  assert.doesNotMatch(await stored(), privateData)
+  await click('放入对话草稿')
+  await p.waitForFunction(() => window.draft.includes('核对路由'))
+  const routed = await p.evaluate(() => window.draft)
+  assert.ok(routed.includes('multi/next.html') && routed.includes('"route":"/view"'))
+  assert.doesNotMatch(routed, privateData)
+  async function refreshAt(suffix) {
+    await p.getByTitle('刷新预览').click()
+    await p.waitForFunction((path) => document.querySelector('iframe').src.endsWith(path), suffix)
+    await para.waitFor()
+    assert.equal(await para.evaluate(() => location.pathname + location.search + location.hash), suffix)
+  }
+  await para.evaluate(() => history.replaceState({}, '', '/next.html?token=queryPrivate#first'))
+  await refreshAt('/next.html?token=queryPrivate#first')
+  await para.evaluate(() => history.pushState({}, '', '/next.html?token=queryPrivate#second'))
+  await refreshAt('/next.html?token=queryPrivate#second')
+  await para.evaluate(() => {
+    history.pushState({}, '', '/next.html?token=queryPrivate#third')
+    history.pushState({}, '', '/next.html?token=queryPrivate#fourth')
+    history.back()
+  })
+  await p.mainFrame().childFrames()[0].waitForURL('**/next.html?token=queryPrivate#third')
+  await refreshAt('/next.html?token=queryPrivate#third')
+  await para.evaluate(() => {
+    location.hash = 'hashPrivate'
+  })
+  await refreshAt('/next.html?token=queryPrivate#hashPrivate')
+  await writeFile(next, sensitive + '<h2>刷新保留路由</h2>')
+  await iframe.getByText('刷新保留路由').waitFor()
+  assert.equal(
+    await para.evaluate(() => location.pathname + location.search + location.hash),
+    '/next.html?token=queryPrivate#hashPrivate',
+  )
+  assert.doesNotMatch(await stored(), privateData)
   await p.setViewportSize({ width: 370, height: 740 })
   const rect = await panel.boundingBox()
   assert.ok(rect.x >= 0 && rect.x + rect.width <= 370 && rect.y + rect.height <= 740)
@@ -184,6 +280,27 @@ try {
   await click('恢复')
   await p.getByRole('button', { name: '删除网页文件 trash.html', exact: true }).waitFor()
   assert.equal(await readFile(join(root, 'trash.html'), 'utf8'), '<h1>trash</h1>')
+  const removeTrash = p.getByRole('button', { name: '删除网页文件 trash.html', exact: true })
+  p.once('dialog', (d) => d.accept())
+  await removeTrash.click()
+  await p.locator('.sites-trash summary').click()
+  p.once('dialog', (d) => d.dismiss())
+  await click('永久删除')
+  assert.equal(await p.getByText('恢复', { exact: true }).count(), 1)
+  p.once('dialog', (d) => d.accept())
+  await click('清空回收区')
+  await p.locator('.sites-trash').waitFor({ state: 'detached' })
+  await Promise.all(
+    Array.from({ length: 38 }, (_, i) =>
+      writeFile(join(root, `zz-test-${String(i).padStart(2, '0')}.html`), `<h1>Page ${i}</h1>`),
+    ),
+  )
+  await click('查看更多')
+  await p.getByLabel('搜索工作区网页').fill('test-37')
+  await click('zz-test-37.html')
+  await iframe.getByText('Page 37').waitFor()
+  await p.getByTitle('返回站点列表').click()
+  await click('收起')
   await p.locator('#site-dir').fill('file:///C:/secret.html')
   await click('打开项目')
   await p.getByText('仅支持 http:// 或 https:// 网页链接').waitFor()

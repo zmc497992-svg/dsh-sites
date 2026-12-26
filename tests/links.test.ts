@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { clickedLink, htmlLink, localLink } from '../src/client/links.ts'
 
-test('workspace files retain their decoded path and force static preview', () => {
+test('workspace links detect Vite only on index.html and keep other files static', () => {
+  assert.deepEqual(htmlLink('demo/index.html'), { path: 'demo/index.html', staticOnly: false })
   for (const [path, cwd] of [
     ['./site/a b.html', undefined],
     ['D:\\Work\\目录\\index.HTM', 'd:/work/'],

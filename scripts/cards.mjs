@@ -15,11 +15,21 @@ await writeFile(join(root, 'demo/index.html'), '<title>颅脉明鉴 · 智能辅
 const { outputFiles } = await build({
   stdin: {
     contents: `import {createRoot} from 'react-dom/client';import plugin from './src/client/index.tsx';
+import {panelActions} from './src/client/session.ts';import Panel from './src/client/SitesPanel.tsx';
 const slots={},id='test';let def;const root=createRoot(document.querySelector('main'))
+window.recovery=()=>{
+  window.checks=0
+  const actions=panelActions({sidebarRight:{mounted:{getSnapshot:()=>id}}},'old',async(target,action)=>{
+    if(target==='old') throw Error('找不到该对话')
+    if(action==='status') window.checks++
+    return {recent:[],pages:[],identities:{},trash:[]}
+  })
+  root.render(<Panel session="old" {...actions}/>)
+}
 plugin.apply({effect:f=>f(),uiConversation:{events:{register:d=>def=d}},slots:{inject:(n,f)=>f(),register:(o,view)=>{slots[o.name]={view,props:o.inject(id)}}},sessions:{binding:()=>null},sidebarRightTabs:{register(){}},sidebarRight:{mounted:{getSnapshot:()=>id},registerCloseHandler(){},openTab(){const {view:Panel,props}=slots['sidebar.right.pane.tab'];root.render(<Panel {...props}/>)}}})
 let state=def.start(null,{event:{data:{turn:1}}});for(const [i,name,path,isError] of [[1,'sites_create','demo',false],[2,'write','demo/index.html',false],[3,'edit','failed.html',true]]){
 state=def.update({state},{event:{type:'tool/call',data:{callId:i,name,arguments:JSON.stringify({path,file_path:path})}}});state=def.update({state},{event:{type:'tool/result',data:{message:{isError,source:{callId:i}}}}})}
-const {view:Cards,props}=slots['conversation.chat.turnTail'];const data=def.buildLocationData({state},'turn');const show=(value,empty=false)=>root.render(<Cards {...props} turn={{turn:1,data:{get:key=>empty?null:key===data.key?value:null}}}/>);show(data.value);window.emptyCard=()=>show(undefined,true)
+const {view:Cards,props}=slots['conversation.chat.turnTail'];const data=def.buildLocationData({state},'turn');const show=(value,empty=false)=>root.render(<Cards {...props} turn={{turn:1,data:{get:key=>empty?null:key===data.key?value:null}}}/>);show(data.value);window.emptyCard=()=>root.render(<div id="empty-turns">{[1,2,3,4,5].map(i=><Cards key={i} {...props} turn={{turn:i,data:new Map()}}/>)}</div>)
 const url = location.origin + '/preview/'
 let callId = 10
 function run(state, name, args, text, extra = {}) {
@@ -108,10 +118,15 @@ try {
   await card.click()
   await p.frameLocator('iframe').getByText('卡片测试').waitFor()
   await p.evaluate(() => window.emptyCard())
-  await p.getByRole('button', { name: /颅脉明鉴/ }).waitFor()
-  assert.equal(await p.locator('.ds-web-card').count(), 1)
-  console.log('Card title, failed write, active fallback, no pre-open and click OK')
+  await p.locator('#empty-turns').waitFor({ state: 'attached' })
+  await p.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+  assert.equal(await p.locator('.ds-web-card').count(), 0)
+  console.log('Card title, failed write, no unrelated history cards, no pre-open and click OK')
 
+  await p.evaluate(() => window.recovery())
+  await p.waitForFunction(() => window.checks === 1)
+  await p.evaluate(() => window.dispatchEvent(new CustomEvent('sites-refresh', { detail: { id: 'test' } })))
+  await p.waitForFunction(() => window.checks === 2)
   await p.evaluate(() => window.showProbe())
   const probeCard = p.getByRole('button', { name: /颅脉明鉴 · 影像教学工作台/ })
   await probeCard.waitFor()
