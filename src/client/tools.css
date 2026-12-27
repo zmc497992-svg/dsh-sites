@@ -1,15 +1,6 @@
-.sites button.sites-drop {
-  width: 100%;
-  border-style: dashed;
-  margin-top: 12px;
-  padding: 14px;
-  color: var(--sites-accent);
-}
-.sites .sites-drop[data-active='true'] {
-  outline: 2px solid var(--sites-accent);
-}
 .sites .sites-link,
-.sites .sites-link form {
+.sites .sites-link form,
+.sites .remote-help {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -22,48 +13,50 @@
   border-bottom: 1px solid var(--sites-line);
   overflow-wrap: anywhere;
 }
-.sites .sites-link span {
+.sites .sites-link span,
+.sites .remote-help span {
   flex: 1;
 }
 .sites .sites-link input:not([type='checkbox']) {
   flex: 1;
   min-width: 120px;
-  border: 1px solid var(--sites-line);
-  background: var(--sites-panel);
-  border-radius: 6px;
   padding: 6px;
+  border: 1px solid var(--sites-line);
+  border-radius: 7px;
+  background: var(--sites-panel);
 }
 .sites .sites-link label {
   display: flex;
   align-items: center;
   white-space: nowrap;
 }
-.sites .toolbar {
-  height: auto;
-  min-height: 45px;
-  flex-wrap: wrap;
-  padding-block: 5px;
-}
 .sites .status {
   overflow-wrap: anywhere;
 }
-.sites .stage iframe {
-  min-height: 0;
+.sites .remote-help {
+  flex: none;
+  padding: 4px 12px;
+  color: var(--sites-muted);
+  border-top: 1px solid var(--sites-line);
 }
-@container (max-width:480px) {
-  .sites [role='tab'] {
-    padding-inline: 7px;
+.sites .remote-help a,
+.sites .remote-help button {
+  display: inline-flex;
+  align-items: center;
+  background: transparent;
+  border: none;
+  padding: 0 3px;
+  color: var(--sites-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  min-height: 28px;
+}
+@container (max-width: 390px) {
+  .sites .remote-help {
+    gap: 3px 8px;
+    padding-inline: 9px;
   }
-  .sites .toolbar {
-    gap: 4px;
-  }
-  .sites .toolbar select {
-    max-width: 90px;
-  }
-  .sites .actions {
-    gap: 1px;
-  }
-  .sites .title {
-    gap: 3px;
+  .sites .remote-help span {
+    flex-basis: 100%;
   }
 }

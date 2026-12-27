@@ -1,0 +1,208 @@
+.sites-start {
+  flex: 1 0 auto;
+  min-width: 0;
+}
+.sites-welcome {
+  padding: 24px clamp(20px, 5cqi, 24px);
+  overflow-wrap: anywhere;
+}
+.sites .mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 18px;
+  border: 1px solid var(--sites-line);
+  border-radius: 13px;
+  font-size: 24px;
+  background: var(--sites-panel);
+  color: var(--sites-accent);
+}
+.sites-welcome h2 {
+  font-size: 25px;
+  line-height: 1.35;
+  letter-spacing: -0.5px;
+  margin: 0 0 8px;
+  font-weight: 650;
+}
+.sites-welcome p {
+  color: var(--sites-muted);
+  margin: 8px 0;
+}
+.sites .entry {
+  margin-top: 18px;
+  border: 1px solid var(--sites-line);
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--sites-panel);
+}
+.sites .entry-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.sites .entry label {
+  font-size: 12px;
+  font-weight: 600;
+}
+.sites .entry-label small {
+  color: var(--sites-muted);
+}
+.sites .entry input,
+.sites-welcome input[type='search'] {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--sites-line);
+  border-radius: 7px;
+  background: var(--sites-bg);
+  padding: 8px 10px;
+  margin-bottom: 9px;
+}
+.sites-welcome input[type='search'] {
+  padding: 6px 9px;
+  margin-bottom: 6px;
+}
+.sites .entry-actions,
+.sites .consent-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.sites button.sites-drop {
+  width: 100%;
+  border-style: dashed;
+  margin: 12px 0 16px;
+  padding: 14px;
+  white-space: normal;
+  color: var(--sites-accent);
+}
+.sites .sites-drop[data-active='true'] {
+  outline: 2px solid var(--sites-accent);
+}
+.sites .pages-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+}
+.sites .chip-list + .pages-heading {
+  margin-top: 16px;
+}
+.sites .pages-heading h3 {
+  margin: 0 auto 0 0;
+}
+.sites .pages-heading button,
+.sites .sites-trash button {
+  font-size: 12px;
+  min-height: 26px;
+  padding: 3px 7px;
+}
+.sites .chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.sites .site-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: flex-start;
+  max-width: 100%;
+}
+/* The border extends under the small circle. The two button hit areas stay side by side. */
+.sites .site-chip::before {
+  content: '';
+  position: absolute;
+  inset: 6px 10px 0 0;
+  border: 1px solid var(--sites-line);
+  border-radius: 7px;
+  background: var(--sites-panel);
+  pointer-events: none;
+}
+.sites .site-chip:has(> button:first-child:hover:enabled)::before {
+  border-color: var(--sites-accent);
+}
+.sites .site-chip > button {
+  position: relative;
+  border: 0;
+  background: transparent;
+}
+.sites .site-chip > button:first-child {
+  min-width: 0;
+  margin-top: 6px;
+  padding: 6px 2px 6px 11px;
+}
+.sites .site-chip > button:first-child span,
+.sites .trash-info > * {
+  display: block;
+  min-width: 0;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sites .site-chip small {
+  color: var(--sites-muted);
+}
+.sites .chip-remove {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--sites-muted);
+}
+.sites .chip-remove span {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--sites-line);
+  border-radius: 50%;
+  background: var(--sites-panel);
+  box-shadow: 0 1px 4px #00000026;
+}
+.sites .chip-remove:hover:enabled span {
+  border-color: var(--sites-accent);
+  color: light-dark(#a62a22, #ff9c94);
+}
+.sites .sites-trash {
+  margin-top: 14px;
+  color: var(--sites-muted);
+}
+.sites .sites-trash summary {
+  cursor: pointer;
+}
+.sites .sites-trash > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.sites .sites-trash > div > small {
+  margin-right: auto;
+}
+.sites .trash-info {
+  flex: 1 1 155px;
+  min-width: 0;
+}
+.sites .trash-info bdi {
+  direction: rtl;
+  text-align: left;
+  color: var(--sites-text);
+}
+.sites .sites-trash .purge {
+  color: light-dark(#a62a22, #ff9c94);
+}
+@container (max-width: 370px) {
+  .sites .trash-info {
+    flex-basis: 100%;
+  }
+}

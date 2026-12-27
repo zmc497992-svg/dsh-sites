@@ -130,6 +130,8 @@ try {
     await h.click()
     await p.locator('#sites-comment').fill('把标题改为深蓝色')
     await click('添加批注')
+    const expand = p.locator('.sites').getByRole('button', { name: '展开批注' })
+    if (await expand.isVisible()) await expand.click()
     await click('放入对话草稿')
     const composer = p.locator('[role=textbox][contenteditable=true]:visible')
     try {
@@ -150,7 +152,7 @@ try {
     route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: '<h1>远程页面</h1>' }),
   )
   await p.locator('#site-dir').fill('https://remote.example/demo.html')
-  await click('打开项目')
+  await click('打开网页')
   await p.frameLocator('iframe[title=网站预览]').getByText('远程页面').waitFor({ timeout: 5000 })
   if (await p.locator('.sites-link').count()) throw Error('远程预览不应显示源码关联区')
   await p.getByTitle('返回站点列表').click()
@@ -185,7 +187,7 @@ try {
     await p.screenshot({ path: join(home, 'zip-test.png'), animations: 'disabled' })
     await p.getByTitle('返回站点列表').click()
     await p.locator('#site-dir').fill('http://127.0.0.1:8080/')
-    await click('打开项目')
+    await click('打开网页')
     await login.waitFor()
     if (await p.locator('input[aria-label=源码路径]').count()) {
       await p.getByTitle('返回站点列表').click()
@@ -195,7 +197,7 @@ try {
         .first()
         .innerText()
       await p.locator('#site-dir').fill('http://127.0.0.1:8080/')
-      await click('打开项目')
+      await click('打开网页')
       await p.getByLabel('源码路径').fill(candidate)
       await click('关联源码')
     }

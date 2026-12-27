@@ -20,6 +20,7 @@ import { detectProject } from './projects.ts'
 import { localAddress, remoteAddress } from './local.ts'
 import { matchSource } from './match.ts'
 import { importArchive } from './archive.ts'
+import { projectPath } from './tools.ts'
 const active = new Map<string, any>(),
   locks = new Map<string, Promise<any>>(),
   workspaces = new Map<string, Promise<any>>(),
@@ -94,6 +95,29 @@ async function workspacePages(base: string, expanded: boolean) {
 function inside(base: string, target: string) {
   const rel = relative(base, target)
   if (rel.startsWith('..') || isAbsolute(rel)) throw Error('请选择当前工作区内的项目')
+}
+// Walk one component at a time so a junction cannot redirect a lookup outside the workspace.
+async function classifyPath(base: string, value: unknown) {
+  const path = projectPath(typeof value === 'string' ? value.trim() : value)
+  const parts = path.split(/[\\/]/).filter((part) => part && part !== '.')
+  const device = /^(con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³]) *(?:\.|$)/i
+  if (parts.some((part) => device.test(part) || /[<>"|?*\x00-\x1f]|[. ]$/.test(part)))
+    throw Error('路径格式不正确')
+  let target = base
+  for (const [index, part] of parts.entries()) {
+    target = join(target, part)
+    inside(base, target)
+    const last = index === parts.length - 1
+    const meta = await lstat(target).catch((error) => {
+      if (last && error.code === 'ENOENT') return null
+      throw error
+    })
+    if (!meta) return { kind: 'missing' }
+    if (meta.isSymbolicLink()) throw Error('请选择工作区内的非链接路径')
+    if (last && meta.isFile()) return { kind: 'file' }
+    if (!meta.isDirectory()) throw Error('所选路径不是文件夹')
+  }
+  return { kind: 'directory' }
 }
 const keyOf = (s: string) => createHash('sha256').update(s).digest('hex')
 async function read(key: string, fallback: any) {
@@ -443,6 +467,7 @@ export async function handle(
     throw Error('当前操作不可用')
   }
   try {
+    if (action === 'classifyPath') return await classifyPath(base, payload.path)
     return await serialized(locks, key, async () => {
       // Upload and extraction use a private directory, outside the shared workspace queue.
       if (

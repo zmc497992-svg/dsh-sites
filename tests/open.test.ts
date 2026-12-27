@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile, mkdir, readdir } from 'node:fs/promises'
 import { symlinkSync } from 'node:fs'
 import { zipSync } from 'fflate'
 import { join } from 'node:path'
@@ -136,4 +136,54 @@ test('Vite preview requires explicit consent before running project config', asy
   const reopened = await call('open', { path: imported.path })
   assert.equal(reopened.kind, 'html')
   assert.equal((await call('open', { path: imported.path, chooseMode: true })).consent, imported.path)
+})
+
+test('classifyPath only checks local entries and never opens or creates a project', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'sites-classify-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const base = join(root, 'workspace')
+  const app = join(base, '作品 展示')
+  await mkdir(app, { recursive: true })
+  await writeFile(join(app, 'index.html'), 'test')
+  await writeFile(join(app, 'vite.config.js'), 'throw Error("must not execute")')
+  await writeFile(join(base, 'archive.zip'), 'not an archive')
+  symlinkSync(root, join(base, 'outside'), 'junction')
+  const { handle } = await import('../src/host/service.ts')
+  const classify = (path: unknown) => handle(base, 'classify', 'classifyPath', { path })
+  const before = await readdir(base)
+  assert.deepEqual(await classify('.'), { kind: 'directory' })
+  assert.deepEqual(await classify(' ./作品 展示/ '), { kind: 'directory' })
+  assert.deepEqual(await classify('作品 展示/index.html'), { kind: 'file' })
+  assert.deepEqual(await classify('archive.zip'), { kind: 'file' })
+  assert.deepEqual(await classify('作品 展示/new'), { kind: 'missing' })
+  assert.deepEqual(await classify('new'), { kind: 'missing' })
+  for (const path of [
+    null,
+    123,
+    '',
+    '  ',
+    'a\0b',
+    '../escape',
+    'a\\..\\b',
+    join(root, 'other'),
+    '//host/share',
+    '\\\\host\\share',
+    'C:relative',
+    'page:stream',
+    'http://localhost:8080/',
+    'https://example.org/page.html',
+    'file:///tmp',
+    'outside',
+    'outside/new',
+    'outside/workspace',
+    'no-parent/new',
+    'archive.zip/new',
+    'a/.. /b',
+    'NUL',
+    'CON.txt',
+    '作品 展示/COM1',
+  ])
+    await assert.rejects(classify(path), /工作区|路径|找不到|文件夹|链接/)
+  assert.deepEqual(await readdir(base), before)
+  assert.deepEqual((await readdir(app)).sort(), ['index.html', 'vite.config.js'])
 })

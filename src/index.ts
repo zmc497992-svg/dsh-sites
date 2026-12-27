@@ -9,6 +9,7 @@ const actions = new Set([
   'status',
   'close',
   'title',
+  'classifyPath',
   'list',
   'forget',
   'removeFile',
